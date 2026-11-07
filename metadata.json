@@ -1,0 +1,8 @@
+{
+  "name": "Interactive Lab 3D Portfolio",
+  "description": "An interactive 3D laboratory showcase and portfolio featuring sci-fi robotic units, biomechanical specimens, reactor apparatus, and interactive room exploration.",
+  "prompt": "An interactive 3D laboratory portfolio showcasing sci-fi models, robots, and environment assets with inspection, animation, and lab exploration modes.",
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
