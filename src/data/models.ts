@@ -18,7 +18,7 @@ export const MAIN_LEVEL: ModelItem = {
   name: 'Research Lab Facility (laboratoy3)',
   category: 'Facility',
   fileName: 'laboratoy3.glb',
-  path: '/models/laboratoy3.glb',
+  path: './models/laboratoy3.glb',
   tagline: 'Main playable level with spawner-counterpart placement and player spawn point',
   description: 'The primary research complex (laboratoy3.glb). Automatically pairs every ("something" spawner) with its counterpart spawn/model at the exact same world position and aligns the player at player-spawn.',
   accentColor: '#06b6d4',
