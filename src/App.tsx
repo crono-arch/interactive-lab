@@ -1,9 +1,20 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { LAB_MODELS, ModelItem } from './data/models';
-import { LabCanvas, LightingPreset, MaterialFinish, CameraPreset, ViewMode } from './components/LabCanvas';
+import { LabCanvas, LightingPreset, MaterialFinish, CameraPreset, ViewMode, DoorAnimationStyle, RailState, RailController, WateringBotState, DockedUnitState, DeskSelectionState, PilotState, ControlMode, BotAttackMode } from './components/LabCanvas';
 import { HeaderBar } from './components/HeaderBar';
 import { BottomDock } from './components/BottomDock';
 import { SpecsModal } from './components/SpecsModal';
+import { ObjectivesPanel, ExperimentProgress } from './components/ObjectivesPanel';
+import {
+  CERTIFIABLE_UNIT_MAP,
+  CertifiableUnitId,
+  LabCertificationState,
+  clearCertificationStorage,
+  getCertifiedCount,
+  isCertifiableUnitId,
+  loadCertificationState,
+  saveCertificationState,
+} from './utils/certificationProgress';
 import { sound } from './utils/audio';
 
 export const App: React.FC = () => {
@@ -17,9 +28,218 @@ export const App: React.FC = () => {
   const [autoRotate, setAutoRotate] = useState<boolean>(false);
   const [rotateSpeed, setRotateSpeed] = useState<number>(1.0);
   const [doorOpen, setDoorOpen] = useState<boolean>(false);
+  const [doorAnimationStyle, setDoorAnimationStyle] = useState<DoorAnimationStyle>('iris');
   const [cameraPresetTarget, setCameraPresetTarget] = useState<CameraPreset | null>(null);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
   const [specsModalOpen, setSpecsModalOpen] = useState<boolean>(false);
+
+  // Rail State & Controller
+  const [railState, setRailState] = useState<RailState>({
+    isMoving: false,
+    direction: 'idle',
+    totalClicks: 0,
+    currentProgress: 0,
+    targetProgress: 0,
+    holdingDirection: null,
+  });
+  const [wateringBotState, setWateringBotState] = useState<WateringBotState>({
+    active: false,
+    loading: false,
+    docked: false,
+    targetPulli: 'pulli-1',
+  });
+  const [ballBotState, setBallBotState] = useState<DockedUnitState>({
+    active: false,
+    loading: false,
+    docked: false,
+  });
+  const [minotaurState, setMinotaurState] = useState<DockedUnitState>({
+    active: false,
+    loading: false,
+    docked: false,
+  });
+  const [guardianSpireState, setGuardianSpireState] = useState<DockedUnitState>({
+    active: false,
+    loading: false,
+    docked: false,
+  });
+  const [trashManState, setTrashManState] = useState<DockedUnitState>({
+    active: false,
+    loading: false,
+    docked: false,
+  });
+  const [whiteBoardState, setWhiteBoardState] = useState<DockedUnitState>({
+    active: false,
+    loading: false,
+    docked: false,
+  });
+  const [deskSelectionState, setDeskSelectionState] = useState<DeskSelectionState>({
+    frontModelId: null,
+    frontModelLabel: 'pulli-1',
+    selectedTargetId: null,
+    selectedTargetLabel: null,
+    activeRoomId: null,
+    activeRoomLabel: null,
+  });
+  const [pilotState, setPilotState] = useState<PilotState>({
+    controlMode: 'lab',
+    canUsePedestal: false,
+    nearPedestal: false,
+    spraying: false,
+    attackMode: 'hose',
+    targetsHit: 0,
+    dummiesDown: 0,
+    totalDummies: 3,
+  });
+  const pilotModeRef = useRef<ControlMode>('lab');
+  const prevControlModeRef = useRef<ControlMode>('lab');
+  pilotModeRef.current = pilotState.controlMode;
+  const railControllerRef = useRef<RailController | null>(null);
+
+  const [objectivesOpen, setObjectivesOpen] = useState<boolean>(true);
+  const [certificationState, setCertificationState] = useState<LabCertificationState>(() =>
+    loadCertificationState()
+  );
+  const [experimentProgress, setExperimentProgress] = useState<ExperimentProgress>({
+    doorOpened: false,
+    selectedExperiment: false,
+    usedPedestal: false,
+    testedHose: false,
+    testedBalloon: false,
+    knockedDummy: false,
+    returnedToLab: false,
+  });
+
+  useEffect(() => {
+    saveCertificationState(certificationState);
+  }, [certificationState]);
+
+  const handleUnitCalibrated = useCallback((unitId: CertifiableUnitId) => {
+    setCertificationState((prev) => {
+      const rec = prev.units[unitId];
+      return {
+        ...prev,
+        units: {
+          ...prev.units,
+          [unitId]: {
+            ...rec,
+            calibratedCount: rec.calibratedCount + 1,
+          },
+        },
+      };
+    });
+  }, []);
+
+  const handleResetCertifications = useCallback(() => {
+    const empty = clearCertificationStorage();
+    setCertificationState(empty);
+    setExperimentProgress({
+      doorOpened: false,
+      selectedExperiment: false,
+      usedPedestal: false,
+      testedHose: false,
+      testedBalloon: false,
+      knockedDummy: false,
+      returnedToLab: false,
+    });
+    sound.playClick(760);
+  }, []);
+
+  useEffect(() => {
+    const exitedBot = prevControlModeRef.current === 'bot' && pilotState.controlMode === 'lab';
+    prevControlModeRef.current = pilotState.controlMode;
+
+    setExperimentProgress((prev) => {
+      const next: ExperimentProgress = {
+        doorOpened: prev.doorOpened || doorOpen,
+        selectedExperiment:
+          prev.selectedExperiment ||
+          deskSelectionState.activeRoomId === 'water-bot-range' ||
+          deskSelectionState.activeRoomId === 'training-room' ||
+          deskSelectionState.activeRoomId === 'trash-collection' ||
+          deskSelectionState.activeRoomId === 'racing-room' ||
+          Boolean(deskSelectionState.selectedTargetId),
+        usedPedestal: prev.usedPedestal || pilotState.controlMode === 'bot',
+        testedHose:
+          prev.testedHose ||
+          (pilotState.controlMode === 'bot' &&
+            ((pilotState.spraying && pilotState.attackMode === 'hose') || pilotState.targetsHit > 0)),
+        testedBalloon:
+          prev.testedBalloon ||
+          (pilotState.controlMode === 'bot' && pilotState.attackMode === 'balloon'),
+        knockedDummy:
+          prev.knockedDummy ||
+          pilotState.dummiesDown > 0 ||
+          (pilotState.primaryCounterValue ?? 0) > 0,
+        returnedToLab: prev.returnedToLab || exitedBot,
+      };
+      if (
+        next.doorOpened === prev.doorOpened &&
+        next.selectedExperiment === prev.selectedExperiment &&
+        next.usedPedestal === prev.usedPedestal &&
+        next.testedHose === prev.testedHose &&
+        next.testedBalloon === prev.testedBalloon &&
+        next.knockedDummy === prev.knockedDummy &&
+        next.returnedToLab === prev.returnedToLab
+      ) {
+        return prev;
+      }
+      return next;
+    });
+
+    // Evaluate live 4-model trial progress & automatic browser-saved certification
+    if (pilotState.controlMode === 'bot' && isCertifiableUnitId(pilotState.activeUnitId)) {
+      const unitId = pilotState.activeUnitId;
+      const spec = CERTIFIABLE_UNIT_MAP[unitId];
+      const liveValue =
+        unitId === 'watering-bot'
+          ? pilotState.dummiesDown
+          : unitId === 'minotaur'
+            ? pilotState.minotaurEnemyDefeated
+              ? 1
+              : 0
+            : unitId === 'ball-bot'
+              ? Math.max(0, (pilotState.raceLap ?? 1) - 1)
+              : pilotState.primaryCounterValue ?? 0;
+
+      const clampedProgress = Math.max(0, Math.min(spec.targetCount, liveValue));
+
+      setCertificationState((prev) => {
+        const cur = prev.units[unitId];
+        const reachedGoal = clampedProgress >= spec.targetCount;
+        const nextBest = Math.max(cur.bestProgress, clampedProgress);
+        const newlyCertified = !cur.certified && reachedGoal;
+
+        if (!newlyCertified && nextBest === cur.bestProgress) {
+          return prev;
+        }
+
+        const nextState: LabCertificationState = {
+          ...prev,
+          units: {
+            ...prev.units,
+            [unitId]: {
+              ...cur,
+              bestProgress: nextBest,
+              certified: cur.certified || reachedGoal,
+              certifiedAt: newlyCertified ? Date.now() : cur.certifiedAt,
+            },
+          },
+        };
+
+        if (newlyCertified) {
+          const totalCertified = getCertifiedCount(nextState);
+          if (totalCertified >= 4) {
+            sound.playMasterFanfare();
+          } else {
+            sound.playCertificationChime();
+          }
+        }
+
+        return nextState;
+      });
+    }
+  }, [doorOpen, deskSelectionState, pilotState]);
 
   // Model statistics
   const [stats, setStats] = useState({
@@ -51,6 +271,13 @@ export const App: React.FC = () => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
+      if (pilotModeRef.current === 'bot') {
+        if (e.key === 'm' || e.key === 'M') {
+          handleToggleAudio();
+        }
+        return;
+      }
+
       if (e.key === 'p' || e.key === 'P') {
         handleRespawnAtSpawn();
       } else if (e.key === 'v' || e.key === 'V') {
@@ -64,11 +291,33 @@ export const App: React.FC = () => {
         });
       } else if (e.key === 'm' || e.key === 'M') {
         handleToggleAudio();
+      } else if (e.key === 'c' || e.key === 'C') {
+        railControllerRef.current?.focusControlPanel();
+      } else if (e.key === 'j' || e.key === 'J' || e.key === 'ArrowLeft') {
+        railControllerRef.current?.triggerStep('left');
+      } else if (e.key === 'l' || e.key === 'L' || e.key === 'ArrowRight') {
+        railControllerRef.current?.triggerStep('right');
+      } else if (e.key === 'b' || e.key === 'B') {
+        railControllerRef.current?.callWateringBot();
+      } else if (e.key === 'f' || e.key === 'F') {
+        if (!e.repeat) {
+          railControllerRef.current?.startCalibrationHold('key');
+        }
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'f' || e.key === 'F') {
+        railControllerRef.current?.stopCalibrationHold();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+    };
   }, [handleRespawnAtSpawn, handleToggleViewMode]);
 
   const handleToggleAudio = () => {
@@ -117,6 +366,10 @@ export const App: React.FC = () => {
         viewMode={viewMode}
         onToggleViewMode={handleToggleViewMode}
         onRespawnAtSpawn={handleRespawnAtSpawn}
+        pilotState={pilotState}
+        onEnterBotControl={() => railControllerRef.current?.enterBotControlMode()}
+        onExitBotControl={() => railControllerRef.current?.exitBotControlMode()}
+        onResetDummies={() => railControllerRef.current?.resetTargetDummies()}
       />
 
       {/* Main 3D WebGL Canvas */}
@@ -133,32 +386,38 @@ export const App: React.FC = () => {
           rotateSpeed={rotateSpeed}
           doorOpen={doorOpen}
           onSetDoorOpen={setDoorOpen}
+          doorAnimationStyle={doorAnimationStyle}
+          onToggleDoorAnimationStyle={() => setDoorAnimationStyle((s) => (s === 'downward' ? 'iris' : 'downward'))}
           cameraPresetTarget={cameraPresetTarget}
           onModelLoaded={setStats}
           onObjectSelected={handleObjectSelected}
           onClearCameraPreset={() => setCameraPresetTarget(null)}
           respawnTrigger={respawnTrigger}
+          railControllerRef={railControllerRef}
+          onRailStateChange={setRailState}
+          onWateringBotStateChange={setWateringBotState}
+          onBallBotStateChange={setBallBotState}
+          onMinotaurStateChange={setMinotaurState}
+          onGuardianSpireStateChange={setGuardianSpireState}
+          onTrashManStateChange={setTrashManState}
+          onWhiteBoardStateChange={setWhiteBoardState}
+          onDeskSelectionStateChange={setDeskSelectionState}
+          onPilotStateChange={setPilotState}
+          certificationState={certificationState}
+          onUnitCalibrated={handleUnitCalibrated}
         />
       </div>
 
-      {/* Floating Raycast Selection Badge (Discreet Top-Right Alert) */}
-      {selectedObjectName && (
-        <div className="absolute top-16 right-4 z-20 pointer-events-auto max-w-xs p-3 rounded-xl bg-neutral-950/80 border border-cyan-500/40 shadow-xl backdrop-blur-md transition-all">
-          <div className="flex items-center justify-between text-[10px] font-mono-code uppercase text-cyan-400 font-semibold mb-1">
-            <span>Raycast Target Detected</span>
-            <button
-              onClick={() => setSelectedObjectName(null)}
-              className="text-neutral-400 hover:text-white cursor-pointer"
-            >
-              ×
-            </button>
-          </div>
-          <div className="text-xs font-semibold text-neutral-100">{selectedObjectName}</div>
-          <p className="text-[11px] text-neutral-400 font-mono-code mt-1 line-clamp-2">
-            {selectedObjectInfo}
-          </p>
-        </div>
-      )}
+      {/* Objectives & Certification Tracker (Top Left, zero extra popups) */}
+      <ObjectivesPanel
+        isOpen={objectivesOpen}
+        onToggleOpen={() => setObjectivesOpen((v) => !v)}
+        progress={experimentProgress}
+        deskSelectionState={deskSelectionState}
+        pilotState={pilotState}
+        certificationState={certificationState}
+        onResetCertifications={handleResetCertifications}
+      />
 
       {/* Sleek Ergonomic Bottom Dock (Collapsible, Zero Viewport Occlusion) */}
       <BottomDock
@@ -177,8 +436,44 @@ export const App: React.FC = () => {
         onChangeRotateSpeed={setRotateSpeed}
         doorOpen={doorOpen}
         onToggleDoor={() => setDoorOpen((v) => !v)}
+        doorAnimationStyle={doorAnimationStyle}
+        onToggleDoorAnimationStyle={() => setDoorAnimationStyle((s) => (s === 'downward' ? 'iris' : 'downward'))}
         onSelectCameraPreset={setCameraPresetTarget}
         onRespawnAtSpawn={handleRespawnAtSpawn}
+        railState={railState}
+        onTriggerRailStep={(dir) => railControllerRef.current?.triggerStep(dir)}
+        onStartHoldRail={(dir) => railControllerRef.current?.startHold(dir)}
+        onStopHoldRail={() => railControllerRef.current?.stopHold()}
+        onFocusControlPanel={() => railControllerRef.current?.focusControlPanel()}
+        wateringBotState={wateringBotState}
+        onCallWateringBot={(pulliTarget) => railControllerRef.current?.callWateringBot(pulliTarget)}
+        onDismissWateringBot={() => railControllerRef.current?.dismissWateringBot()}
+        ballBotState={ballBotState}
+        onCallBallBot={() => railControllerRef.current?.callBallBot()}
+        onDismissBallBot={() => railControllerRef.current?.dismissBallBot()}
+        minotaurState={minotaurState}
+        onCallMinotaur={() => railControllerRef.current?.callMinotaur()}
+        onDismissMinotaur={() => railControllerRef.current?.dismissMinotaur()}
+        guardianSpireState={guardianSpireState}
+        onCallGuardianSpire={() => railControllerRef.current?.callGuardianSpire()}
+        onDismissGuardianSpire={() => railControllerRef.current?.dismissGuardianSpire()}
+        trashManState={trashManState}
+        onCallTrashMan={() => railControllerRef.current?.callTrashMan()}
+        onDismissTrashMan={() => railControllerRef.current?.dismissTrashMan()}
+        whiteBoardState={whiteBoardState}
+        onCallWhiteBoard={() => railControllerRef.current?.callWhiteBoard()}
+        onDismissWhiteBoard={() => railControllerRef.current?.dismissWhiteBoard()}
+        onFocusWhiteBoard={() => railControllerRef.current?.focusWhiteBoard()}
+        deskSelectionState={deskSelectionState}
+        onSelectFrontModel={() => railControllerRef.current?.selectFrontModel()}
+        onClearTargetSelection={() => railControllerRef.current?.clearTargetSelection()}
+        pilotState={pilotState}
+        onEnterBotControl={() => railControllerRef.current?.enterBotControlMode()}
+        onExitBotControl={() => railControllerRef.current?.exitBotControlMode()}
+        onSetBotAttackMode={(mode: BotAttackMode) => railControllerRef.current?.setBotAttackMode(mode)}
+        onResetDummies={() => railControllerRef.current?.resetTargetDummies()}
+        onDispenseTrashChute={() => railControllerRef.current?.dispenseTrashChute()}
+        onTeleportBallBot={() => railControllerRef.current?.teleportBallBot()}
       />
 
       {/* Technical Specifications Modal */}

@@ -1,0 +1,859 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ball Bot · SGX Omni-Canvas Standalone (Grimoire V2026.5)</title>
+  <!-- 1) Single-File Architecture with Native ES Import Maps (Zero Node.js / Zero NPM) -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #07090e;
+      color: #e2e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      user-select: none;
+    }
+
+    /* 2) Strict 4-Layer SGX Omni-Canvas Hierarchy (Zero backdrop-filter over WebGL) */
+    #sgx-omni-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+    /* Layer 0: Atmospheric Stage Backdrop */
+    #sgx-layer-0-backdrop {
+      position: absolute;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: radial-gradient(circle at 50% 35%, rgba(14, 165, 233, 0.12), #07090e 72%);
+    }
+    /* Layer 1: Isolated WebGL Render Surface */
+    #sgx-layer-1-webgl {
+      position: absolute;
+      inset: 0;
+      z-index: 10;
+      width: 100%;
+      height: 100%;
+    }
+    #sgx-layer-1-webgl canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    /* Layer 2: Non-Interactive Spatial FX & Diegetic Telemetry */
+    #sgx-layer-2-spatial-fx {
+      position: absolute;
+      inset: 0;
+      z-index: 20;
+      pointer-events: none;
+    }
+    .sgx-top-badge {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      background: rgba(10, 14, 22, 0.92);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 10px;
+      padding: 8px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 11px;
+      letter-spacing: 0.04em;
+    }
+    .sgx-title { color: #38bdf8; font-weight: 700; text-transform: uppercase; }
+    .sgx-sep { width: 1px; height: 12px; background: rgba(255, 255, 255, 0.14); }
+    .sgx-mode-label { color: #fbbf24; font-weight: 600; }
+    .sgx-speed-label { color: #34d399; font-weight: 600; }
+
+    /* Layer 3: Interactive Unified Bottom Control Dock */
+    #sgx-layer-3-hud-controls {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      pointer-events: none;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      align-items: center;
+      padding-bottom: 18px;
+    }
+    .sgx-dock-wrap {
+      pointer-events: auto;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      max-width: min(880px, 94vw);
+      transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    .sgx-dock-wrap.collapsed .sgx-dock-bar {
+      display: none;
+    }
+    .sgx-collapse-btn {
+      background: rgba(10, 14, 22, 0.92);
+      color: #94a3b8;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 8px;
+      padding: 4px 12px;
+      font: inherit;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .sgx-collapse-btn:hover { color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); }
+    .sgx-dock-bar {
+      background: rgba(10, 14, 22, 0.94);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+    }
+    .sgx-btn {
+      background: #131b2b;
+      color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .sgx-btn:hover { border-color: #38bdf8; color: #38bdf8; }
+    .sgx-btn.active {
+      background: rgba(14, 165, 233, 0.22);
+      border-color: #38bdf8;
+      color: #7dd3fc;
+    }
+    .sgx-hint {
+      font-size: 10px;
+      color: #94a3b8;
+      padding: 0 6px;
+    }
+    .sgx-file-input { display: none; }
+  </style>
+</head>
+<body>
+  <div id="sgx-omni-root" data-sgx-omni-canvas="v2026.5">
+    <!-- Layer 0: Backdrop -->
+    <div id="sgx-layer-0-backdrop" data-sgx-layer="0-backdrop"></div>
+    <!-- Layer 1: WebGL Mount -->
+    <div id="sgx-layer-1-webgl" data-sgx-layer="1-webgl"></div>
+    <!-- Layer 2: Non-Interactive Spatial FX -->
+    <div id="sgx-layer-2-spatial-fx" data-sgx-layer="2-spatial-fx">
+      <div class="sgx-top-badge">
+        <span class="sgx-title">Ball Bot · SGX</span>
+        <span class="sgx-sep"></span>
+        <span id="ui-mode" class="sgx-mode-label">CUADRÚPEDO · BAHÍA</span>
+        <span class="sgx-sep"></span>
+        <span id="ui-speed" class="sgx-speed-label">0 KM/H</span>
+      </div>
+    </div>
+    <!-- Layer 3: Interactive Unified Bottom Dock -->
+    <div id="sgx-layer-3-hud-controls" data-sgx-layer="3-hud-controls">
+      <div id="dock-wrap" class="sgx-dock-wrap">
+        <button id="btn-collapse" class="sgx-collapse-btn" type="button">▾ Ocultar Controles (H)</button>
+        <div class="sgx-dock-bar">
+          <button id="btn-quad" class="sgx-btn active" type="button">Cuadrúpedo (Bahía)</button>
+          <button id="btn-sphere" class="sgx-btn" type="button">Esfera (Racecourse)</button>
+          <button id="btn-reset" class="sgx-btn" type="button">Reiniciar (R)</button>
+          <label class="sgx-btn" for="glb-upload">Cargar ball bot.glb (Local)</label>
+          <input id="glb-upload" class="sgx-file-input" type="file" accept=".glb" />
+          <span class="sgx-hint">WASD / Flechas: Mover · SPACE: Saltar · T: Cambiar Forma</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    // =========================================================================
+    // 3A) GPU / Software-WebGL Detection & Resource Disposal Registry
+    // =========================================================================
+    const isSoftwareGl = (() => {
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return true;
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+      const gpu = String(gl.getParameter(param));
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    class SGXResourceRegistry {
+      constructor() {
+        this.geometries = new Set();
+        this.materials = new Set();
+        this.textures = new Set();
+      }
+      trackGeometry(g) { this.geometries.add(g); return g; }
+      trackMaterial(m) { this.materials.add(m); return m; }
+      trackTexture(t) { this.textures.add(t); return t; }
+      disposeAll() {
+        this.geometries.forEach((g) => g.dispose());
+        this.materials.forEach((m) => m.dispose());
+        this.textures.forEach((t) => t.dispose());
+        this.geometries.clear();
+        this.materials.clear();
+        this.textures.clear();
+      }
+    }
+
+    const globalRegistry = new SGXResourceRegistry();
+    let botRegistry = new SGXResourceRegistry();
+
+    // =========================================================================
+    // Scene, Renderer, RoomEnvironment & Studio Lighting (Zero External Assets)
+    // =========================================================================
+    const mountEl = document.getElementById('sgx-layer-1-webgl');
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.12;
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    mountEl.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x07090e);
+    scene.fog = new THREE.FogExp2(0x07090e, 0.022);
+
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+
+    const camera = new THREE.PerspectiveCamera(48, window.innerWidth / window.innerHeight, 0.1, 160);
+    camera.position.set(0, 4.2, -8.5);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.06;
+    controls.maxPolarAngle = Math.PI * 0.48;
+    controls.minDistance = 4.2;
+    controls.maxDistance = 18;
+    controls.target.set(0, 1.2, 0);
+
+    // Warm Key + Cool Hemisphere Fill + Rim Light
+    const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.2);
+    keyLight.position.set(9, 14, 10);
+    keyLight.castShadow = !isSoftwareGl;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.left = -16;
+    keyLight.shadow.camera.right = 16;
+    keyLight.shadow.camera.top = 16;
+    keyLight.shadow.camera.bottom = -16;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
+    scene.add(keyLight);
+
+    const hemiLight = new THREE.HemisphereLight(0xbce7ff, 0x0b1220, 0.72);
+    scene.add(hemiLight);
+
+    const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.15);
+    rimLight.position.set(-10, 6, -12);
+    scene.add(rimLight);
+
+    // =========================================================================
+    // Procedural CORS-Free Floor & Teleporter Pad (CanvasTexture, SRGBColorSpace)
+    // =========================================================================
+    function createFloorTexture() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#0e1522';
+      ctx.fillRect(0, 0, 512, 512);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= 512; i += 64) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.lineWidth = 1;
+      for (let i = 32; i < 512; i += 64) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(14, 14);
+      tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      return globalRegistry.trackTexture(tex);
+    }
+
+    const floorMat = globalRegistry.trackMaterial(new THREE.MeshStandardMaterial({
+      map: createFloorTexture(),
+      roughness: 0.62,
+      metalness: 0.25,
+    }));
+    const floorMesh = new THREE.Mesh(
+      globalRegistry.trackGeometry(new THREE.CircleGeometry(36, 64)),
+      floorMat
+    );
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+
+    // Teleporter ring at +Z = 7.5 (stepping onto it toggles Quadruped <-> Sphere)
+    const teleporterPos = new THREE.Vector3(0, 0, 7.5);
+    const teleporterGroup = new THREE.Group();
+    teleporterGroup.position.set(teleporterPos.x, 0.03, teleporterPos.z);
+    const padOuter = new THREE.Mesh(
+      globalRegistry.trackGeometry(new THREE.CylinderGeometry(2.1, 2.3, 0.06, 32)),
+      globalRegistry.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0x1e293b, metalness: 0.72, roughness: 0.28,
+      }))
+    );
+    const padRing = new THREE.Mesh(
+      globalRegistry.trackGeometry(new THREE.TorusGeometry(1.75, 0.08, 12, 48)),
+      globalRegistry.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.4, roughness: 0.2, metalness: 0.3,
+      }))
+    );
+    padRing.rotation.x = Math.PI / 2;
+    padRing.position.y = 0.04;
+    teleporterGroup.add(padOuter, padRing);
+    scene.add(teleporterGroup);
+
+    // Soft radial contact shadow plane beneath Ball Bot
+    function createContactShadowTexture() {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
+      grad.addColorStop(0, 'rgba(0,0,0,0.58)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 128, 128);
+      const tex = new THREE.CanvasTexture(c);
+      return globalRegistry.trackTexture(tex);
+    }
+    const contactShadow = new THREE.Mesh(
+      globalRegistry.trackGeometry(new THREE.PlaneGeometry(3.8, 3.8)),
+      globalRegistry.trackMaterial(new THREE.MeshBasicMaterial({
+        map: createContactShadowTexture(),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.75,
+      }))
+    );
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = 0.02;
+    scene.add(contactShadow);
+
+    // =========================================================================
+    // Composite Procedural Ball Bot (Quadruped + Sphere) & Active Vertex Solver
+    // =========================================================================
+    const BALL_RADIUS = 1.05;
+    const ADJACENT_LEG_PAIRS = [[0, 1], [0, 2], [1, 3], [2, 3]];
+    const _scratchBodyMat = new THREE.Matrix4();
+    const _scratchHipMat = new THREE.Matrix4();
+    const _scratchKneeMat = new THREE.Matrix4();
+    const _scratchKnees = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    const _scratchFeet = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+    const _rollAxis = new THREE.Vector3();
+    const _rollQuat = new THREE.Quaternion();
+    const _horizVel = new THREE.Vector3();
+    const _upAxis = new THREE.Vector3(0, 1, 0);
+
+    function shortestAngleDiff(from, to) {
+      let d = (to - from) % (Math.PI * 2);
+      if (d > Math.PI) d -= Math.PI * 2;
+      if (d < -Math.PI) d += Math.PI * 2;
+      return d;
+    }
+
+    function buildProceduralBot(reg) {
+      const botRoot = new THREE.Group();
+
+      const hullMat = reg.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0xc2cedd, metalness: 0.64, roughness: 0.26, envMapIntensity: 1.75,
+      }));
+      const strutMat = reg.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0xb0bfcf, metalness: 0.54, roughness: 0.36, envMapIntensity: 1.5,
+      }));
+      const jointMat = reg.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0x334155, metalness: 0.76, roughness: 0.32, envMapIntensity: 1.35,
+      }));
+      const clawMat = reg.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0x1e293b, metalness: 0.32, roughness: 0.68,
+      }));
+      const eyeLensMat = reg.trackMaterial(new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc, emissive: 0x0ea5e9, emissiveIntensity: 1.55, roughness: 0.14, metalness: 0.2,
+      }));
+
+      // --- Sphere Form (Racecourse) ---
+      const spinPivot = new THREE.Group();
+      const sphereCore = new THREE.Mesh(
+        reg.trackGeometry(new THREE.SphereGeometry(BALL_RADIUS, 36, 28)),
+        hullMat
+      );
+      sphereCore.castShadow = true;
+      const equatorBand = new THREE.Mesh(
+        reg.trackGeometry(new THREE.TorusGeometry(BALL_RADIUS * 0.99, 0.08, 12, 48)),
+        jointMat
+      );
+      const meridianBand = new THREE.Mesh(
+        reg.trackGeometry(new THREE.TorusGeometry(BALL_RADIUS * 0.99, 0.06, 12, 48)),
+        eyeLensMat
+      );
+      meridianBand.rotation.y = Math.PI / 2;
+      spinPivot.add(sphereCore, equatorBand, meridianBand);
+      spinPivot.visible = false;
+      botRoot.add(spinPivot);
+
+      // --- Quadruped Form (Racing Room Bay) ---
+      const quadRoot = new THREE.Group();
+      const bodyGroup = new THREE.Group();
+      const restBodyY = 0.42;
+      bodyGroup.position.set(0, restBodyY, 0);
+      quadRoot.add(bodyGroup);
+
+      // Primary dome + waist collar + optical eye housing + glowing lens
+      const dome = new THREE.Mesh(
+        reg.trackGeometry(new THREE.SphereGeometry(1.06, 32, 24, 0, Math.PI * 2, 0, Math.PI * 0.62)),
+        hullMat
+      );
+      dome.position.y = 0.12;
+      dome.castShadow = true;
+      const underCore = new THREE.Mesh(
+        reg.trackGeometry(new THREE.CylinderGeometry(0.95, 0.68, 0.42, 24)),
+        jointMat
+      );
+      underCore.position.y = -0.1;
+      const eyeBezel = new THREE.Mesh(
+        reg.trackGeometry(new THREE.CylinderGeometry(0.32, 0.36, 0.26, 24)),
+        jointMat
+      );
+      eyeBezel.rotation.x = Math.PI / 2;
+      eyeBezel.position.set(0, 0.26, 0.98);
+      const eyeLens = new THREE.Mesh(
+        reg.trackGeometry(new THREE.SphereGeometry(0.24, 20, 16)),
+        eyeLensMat
+      );
+      eyeLens.position.set(0, 0.26, 1.07);
+      bodyGroup.add(dome, underCore, eyeBezel, eyeLens);
+
+      // 4 Articulated 2-Joint Legs (FL, FR, BL, BR)
+      const jointGeo = reg.trackGeometry(new THREE.SphereGeometry(0.18, 16, 12));
+      const upperGeo = reg.trackGeometry(new THREE.CapsuleGeometry(0.095, 0.56, 6, 12));
+      const lowerGeo = reg.trackGeometry(new THREE.CapsuleGeometry(0.08, 0.78, 6, 12));
+      const clawGeo = reg.trackGeometry(new THREE.ConeGeometry(0.12, 0.34, 12));
+
+      const specs = [
+        { id: 'FL', signX: 1, signZ: 1, phaseOffset: 0 },
+        { id: 'FR', signX: -1, signZ: 1, phaseOffset: Math.PI },
+        { id: 'BL', signX: 1, signZ: -1, phaseOffset: Math.PI },
+        { id: 'BR', signX: -1, signZ: -1, phaseOffset: 0 },
+      ];
+
+      const legs = [];
+      for (const s of specs) {
+        const hipPivot = new THREE.Group();
+        hipPivot.rotation.order = 'YXZ';
+        hipPivot.position.set(s.signX * 0.56, 0.02, s.signZ * 0.52);
+        bodyGroup.add(hipPivot);
+
+        const hipSphere = new THREE.Mesh(jointGeo, jointMat);
+        hipPivot.add(hipSphere);
+
+        const kneeOffset = new THREE.Vector3(s.signX * 0.42, -0.42, s.signZ * 0.38);
+        const upperMesh = new THREE.Mesh(upperGeo, strutMat);
+        upperMesh.position.copy(kneeOffset).multiplyScalar(0.5);
+        upperMesh.quaternion.setFromUnitVectors(_upAxis, kneeOffset.clone().normalize());
+        hipPivot.add(upperMesh);
+
+        const kneePivot = new THREE.Group();
+        kneePivot.rotation.order = 'YXZ';
+        kneePivot.position.copy(kneeOffset);
+        hipPivot.add(kneePivot);
+
+        const kneeSphere = new THREE.Mesh(jointGeo, jointMat);
+        kneePivot.add(kneeSphere);
+
+        const footTipLocal = new THREE.Vector3(s.signX * 0.48, -1.05, s.signZ * 0.44);
+        const lowerMesh = new THREE.Mesh(lowerGeo, strutMat);
+        lowerMesh.position.copy(footTipLocal).multiplyScalar(0.45);
+        lowerMesh.quaternion.setFromUnitVectors(_upAxis, footTipLocal.clone().normalize());
+        kneePivot.add(lowerMesh);
+
+        const clawMesh = new THREE.Mesh(clawGeo, clawMat);
+        clawMesh.position.copy(footTipLocal).multiplyScalar(0.92);
+        clawMesh.rotation.x = Math.PI;
+        kneePivot.add(clawMesh);
+
+        legs.push({
+          id: s.id,
+          signX: s.signX,
+          signZ: s.signZ,
+          phaseOffset: s.phaseOffset,
+          hipPivot,
+          kneePivot,
+          footTipLocal,
+        });
+      }
+
+      botRoot.add(quadRoot);
+
+      // Compute exact grounded restBodyY so foot tips touch y = -BALL_RADIUS
+      quadRoot.updateMatrixWorld(true);
+      let minFootY = Infinity;
+      for (const l of legs) {
+        const p = l.footTipLocal.clone().applyMatrix4(l.kneePivot.matrixWorld);
+        if (p.y < minFootY) minFootY = p.y;
+      }
+      const groundedRestY = restBodyY + (-BALL_RADIUS - minFootY);
+      bodyGroup.position.y = groundedRestY;
+
+      return {
+        botRoot,
+        spinPivot,
+        quadRoot,
+        bodyGroup,
+        legs,
+        restBodyY: groundedRestY,
+        domeClearanceRadius: 0.94,
+        minInterLimbClearance: 0.72,
+      };
+    }
+
+    let botRig = buildProceduralBot(botRegistry);
+    scene.add(botRig.botRoot);
+
+    // =========================================================================
+    // Active Vertex Self-Collision & Floor-Clamp Solver (Zero GC Allocations)
+    // =========================================================================
+    function solveQuadrupedClearanceAndFloor(rig, isGrounded) {
+      const { bodyGroup, legs, domeClearanceRadius, minInterLimbClearance } = rig;
+      const evalMatrices = () => {
+        bodyGroup.updateMatrix();
+        _scratchBodyMat.copy(bodyGroup.matrix);
+        for (let i = 0; i < legs.length; i++) {
+          const leg = legs[i];
+          leg.hipPivot.updateMatrix();
+          leg.kneePivot.updateMatrix();
+          _scratchHipMat.multiplyMatrices(_scratchBodyMat, leg.hipPivot.matrix);
+          _scratchKneeMat.multiplyMatrices(_scratchHipMat, leg.kneePivot.matrix);
+          _scratchKnees[i].setFromMatrixPosition(_scratchKneeMat);
+          _scratchFeet[i].copy(leg.footTipLocal).applyMatrix4(_scratchKneeMat);
+        }
+      };
+
+      evalMatrices();
+
+      let adjusted = false;
+      for (let p = 0; p < ADJACENT_LEG_PAIRS.length; p++) {
+        const [a, b] = ADJACENT_LEG_PAIRS[p];
+        if (
+          _scratchFeet[a].distanceTo(_scratchFeet[b]) < minInterLimbClearance ||
+          _scratchKnees[a].distanceTo(_scratchKnees[b]) < minInterLimbClearance * 0.78
+        ) {
+          legs[a].hipPivot.rotation.y *= 0.65;
+          legs[b].hipPivot.rotation.y *= 0.65;
+          adjusted = true;
+        }
+      }
+
+      for (let i = 0; i < legs.length; i++) {
+        const r = Math.hypot(_scratchFeet[i].x, _scratchFeet[i].z);
+        if (r < domeClearanceRadius) {
+          const push = Math.min(0.28, (domeClearanceRadius - r) * 0.55);
+          legs[i].kneePivot.rotation.z += legs[i].signX * push;
+          legs[i].kneePivot.rotation.x -= legs[i].signZ * push;
+          adjusted = true;
+        }
+      }
+
+      if (adjusted) evalMatrices();
+
+      if (isGrounded) {
+        let lowestY = Infinity;
+        for (let i = 0; i < legs.length; i++) {
+          if (_scratchFeet[i].y < lowestY) lowestY = _scratchFeet[i].y;
+        }
+        if (lowestY < -BALL_RADIUS) {
+          bodyGroup.position.y += -BALL_RADIUS - lowestY;
+        }
+      }
+    }
+
+    // =========================================================================
+    // Locomotion, Diagonal-Trot Walk Cycle & Local FileReader GLB Import (Zero CORS)
+    // =========================================================================
+    let isSphereMode = false;
+    const pos = new THREE.Vector3(0, BALL_RADIUS, 0);
+    const vel = new THREE.Vector3();
+    let isGrounded = true;
+    let wasGrounded = true;
+    let facingYaw = 0;
+    let walkCycle = 0;
+    let walkBlend = 0;
+    let airBlend = 0;
+    let landCompress = 0;
+    let teleCooldown = 0;
+
+    const keys = {};
+    window.addEventListener('keydown', (e) => {
+      const k = e.key.toLowerCase();
+      keys[k] = true;
+      if (k === 't') setMode(!isSphereMode);
+      if (k === 'r') resetBot();
+      if (k === 'h') toggleDock();
+    });
+    window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+
+    const uiMode = document.getElementById('ui-mode');
+    const uiSpeed = document.getElementById('ui-speed');
+    const btnQuad = document.getElementById('btn-quad');
+    const btnSphere = document.getElementById('btn-sphere');
+    const btnReset = document.getElementById('btn-reset');
+    const btnCollapse = document.getElementById('btn-collapse');
+    const dockWrap = document.getElementById('dock-wrap');
+    const glbUpload = document.getElementById('glb-upload');
+
+    function setMode(sphere) {
+      isSphereMode = sphere;
+      botRig.spinPivot.visible = sphere;
+      botRig.quadRoot.visible = !sphere;
+      btnQuad.classList.toggle('active', !sphere);
+      btnSphere.classList.toggle('active', sphere);
+      uiMode.textContent = sphere ? 'ESFERA · RACECOURSE' : 'CUADRÚPEDO · BAHÍA';
+    }
+
+    function resetBot() {
+      pos.set(0, BALL_RADIUS, 0);
+      vel.set(0, 0, 0);
+      facingYaw = 0;
+      botRig.spinPivot.quaternion.identity();
+      setMode(false);
+    }
+
+    function toggleDock() {
+      const collapsed = dockWrap.classList.toggle('collapsed');
+      btnCollapse.textContent = collapsed ? '▴ Mostrar Controles (H)' : '▾ Ocultar Controles (H)';
+    }
+
+    btnQuad.addEventListener('click', () => setMode(false));
+    btnSphere.addEventListener('click', () => setMode(true));
+    btnReset.addEventListener('click', resetBot);
+    btnCollapse.addEventListener('click', toggleDock);
+
+    // Optional Local GLB Override via FileReader ArrayBuffer (100% CORS-free even on file://)
+    glbUpload.addEventListener('change', (ev) => {
+      const file = ev.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const loader = new GLTFLoader();
+        loader.parse(reader.result, '', (gltf) => {
+          const ballMesh = gltf.scene.getObjectByName('ball005') || gltf.scene.getObjectByName('ball');
+          if (ballMesh) {
+            scene.remove(botRig.botRoot);
+            botRegistry.disposeAll();
+            botRegistry = new SGXResourceRegistry();
+            botRig = buildProceduralBot(botRegistry);
+            scene.add(botRig.botRoot);
+            setMode(isSphereMode);
+          }
+        });
+      };
+      reader.readAsArrayBuffer(file);
+    });
+
+    // =========================================================================
+    // Main Render Loop (with Software-WebGL afterDraw Pacing & Full Cleanup)
+    // =========================================================================
+    const clock = new THREE.Clock();
+    let frameId = 0;
+    let alive = true;
+
+    function afterDraw(cb) {
+      const gl = renderer.getContext();
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (!alive) return;
+        const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (status === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    }
+
+    function tick() {
+      if (!alive) return;
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.elapsedTime;
+
+      const fwd = (keys['w'] || keys['arrowup'] ? 1 : 0) - (keys['s'] || keys['arrowdown'] ? 1 : 0);
+      const strafe = (keys['a'] || keys['arrowleft'] ? 1 : 0) - (keys['d'] || keys['arrowright'] ? 1 : 0);
+
+      const accel = isSphereMode ? 32 : 22;
+      const maxSpd = isSphereMode ? 18 : 10;
+      vel.x += strafe * accel * dt;
+      vel.z += fwd * accel * dt;
+      const drag = (fwd !== 0 || strafe !== 0) ? 1.4 : 4.2;
+      const damp = Math.exp(-drag * dt);
+      vel.x *= damp;
+      vel.z *= damp;
+
+      const hSpeed = Math.hypot(vel.x, vel.z);
+      if (hSpeed > maxSpd) {
+        vel.x *= maxSpd / hSpeed;
+        vel.z *= maxSpd / hSpeed;
+      }
+
+      if (keys[' '] && isGrounded) {
+        vel.y = 9.2;
+        isGrounded = false;
+      }
+      vel.y -= 24 * dt;
+
+      pos.x += vel.x * dt;
+      pos.y += vel.y * dt;
+      pos.z += vel.z * dt;
+
+      if (pos.y <= BALL_RADIUS) {
+        pos.y = BALL_RADIUS;
+        vel.y = 0;
+        isGrounded = true;
+      }
+
+      // Arena boundary clamp
+      const distFromOrigin = Math.hypot(pos.x, pos.z);
+      if (distFromOrigin > 15) {
+        pos.x = (pos.x / distFromOrigin) * 15;
+        pos.z = (pos.z / distFromOrigin) * 15;
+      }
+
+      // Teleporter pad auto-toggle
+      if (teleCooldown > 0) teleCooldown -= dt;
+      if (teleCooldown <= 0 && Math.hypot(pos.x - teleporterPos.x, pos.z - teleporterPos.z) < 1.8) {
+        teleCooldown = 1.6;
+        setMode(!isSphereMode);
+      }
+
+      botRig.botRoot.position.copy(pos);
+      contactShadow.position.set(pos.x, 0.02, pos.z);
+
+      if (isSphereMode) {
+        _horizVel.set(vel.x, 0, vel.z);
+        const spd = _horizVel.length();
+        if (spd > 0.05) {
+          _rollAxis.crossVectors(_upAxis, _horizVel).normalize();
+          _rollQuat.setFromAxisAngle(_rollAxis, (spd * dt) / BALL_RADIUS);
+          botRig.spinPivot.quaternion.premultiply(_rollQuat);
+        }
+      } else {
+        if (!wasGrounded && isGrounded) landCompress = 1.0;
+        wasGrounded = isGrounded;
+        landCompress = THREE.MathUtils.damp(landCompress, 0, 9.5, dt);
+
+        const moving = hSpeed > 0.25 && isGrounded;
+        walkBlend = THREE.MathUtils.damp(walkBlend, moving ? Math.min(1, hSpeed / 4.5) : 0, 10, dt);
+        airBlend = THREE.MathUtils.damp(airBlend, isGrounded ? 0 : 1, 11, dt);
+
+        if (hSpeed > 0.3) {
+          const targetYaw = Math.atan2(vel.x, vel.z);
+          facingYaw += shortestAngleDiff(facingYaw, targetYaw) * (1 - Math.exp(-10 * dt));
+        }
+        botRig.quadRoot.rotation.set(0, facingYaw, 0);
+
+        if (walkBlend > 0.005) {
+          walkCycle += dt * (4.6 + hSpeed * 0.65);
+        }
+
+        const strideBob = Math.abs(Math.sin(walkCycle)) * 0.11 * walkBlend;
+        const idleBreath = Math.sin(elapsed * 2.3) * 0.03 * (1 - walkBlend) * (1 - airBlend);
+        botRig.bodyGroup.position.y = botRig.restBodyY + strideBob + idleBreath - landCompress * 0.14;
+        botRig.bodyGroup.rotation.set(0.075 * walkBlend - 0.12 * airBlend, 0, Math.sin(walkCycle) * 0.055 * walkBlend);
+
+        for (let i = 0; i < botRig.legs.length; i++) {
+          const leg = botRig.legs[i];
+          const phase = walkCycle + leg.phaseOffset;
+          const swingSin = Math.sin(phase);
+          const liftCurve = Math.sin(Math.max(0, Math.cos(phase)) * Math.PI * 0.5);
+          const walkLift = liftCurve * 0.42 * walkBlend;
+          const stanceDip = Math.max(0, -Math.cos(phase)) * 0.06 * walkBlend + landCompress * 0.18;
+          const totalHipLift = walkLift - stanceDip * 0.4 + airBlend * 0.36;
+
+          leg.hipPivot.rotation.y = -leg.signX * (swingSin * 0.34 * walkBlend);
+          leg.hipPivot.rotation.z = leg.signX * totalHipLift * 0.72;
+          leg.hipPivot.rotation.x = -leg.signZ * totalHipLift * 0.72;
+
+          const kneeBend = -(walkLift * 0.82 + airBlend * 0.55 - stanceDip * 0.5) + swingSin * 0.12 * walkBlend;
+          leg.kneePivot.rotation.z = leg.signX * kneeBend * 0.72;
+          leg.kneePivot.rotation.x = -leg.signZ * kneeBend * 0.72;
+        }
+
+        solveQuadrupedClearanceAndFloor(botRig, isGrounded);
+      }
+
+      controls.target.lerp(pos, 1 - Math.exp(-6 * dt));
+      controls.update();
+      uiSpeed.textContent = `${Math.round(hSpeed * 3.6)} KM/H`;
+
+      renderer.render(scene, camera);
+      if (isSoftwareGl) afterDraw(tick);
+      else frameId = requestAnimationFrame(tick);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Strict Full Memory Cleanup on Page Unload (Zero WebGL Leaks)
+    window.addEventListener('pagehide', () => {
+      alive = false;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      controls.dispose();
+      botRegistry.disposeAll();
+      globalRegistry.disposeAll();
+      envRT.dispose();
+      renderer.dispose();
+    });
+
+    if (!isSoftwareGl) renderer.compile(scene, camera);
+    tick();
+  </script>
+</body>
+</html>

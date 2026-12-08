@@ -1,8 +1,8 @@
 import React from 'react';
 import { ModelItem } from '../data/models';
-import { Volume2, VolumeX, RotateCcw, Maximize2, ShieldAlert, Cpu, Footprints, Eye, Navigation } from 'lucide-react';
+import { Volume2, VolumeX, Maximize2, Cpu, Footprints, Eye, Navigation, Gamepad2, LogOut, RotateCcw } from 'lucide-react';
 import { sound } from '../utils/audio';
-import { ViewMode } from './LabCanvas';
+import { ViewMode, PilotState } from './LabCanvas';
 
 interface HeaderBarProps {
   currentModel: ModelItem;
@@ -14,18 +14,23 @@ interface HeaderBarProps {
   viewMode: ViewMode;
   onToggleViewMode: () => void;
   onRespawnAtSpawn: () => void;
+  pilotState?: PilotState;
+  onEnterBotControl?: () => void;
+  onExitBotControl?: () => void;
+  onResetDummies?: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
-  currentModel,
-  stats,
   audioEnabled,
   onToggleAudio,
-  onResetView,
   onOpenSpecsModal,
   viewMode,
   onToggleViewMode,
   onRespawnAtSpawn,
+  pilotState,
+  onEnterBotControl,
+  onExitBotControl,
+  onResetDummies,
 }) => {
   const toggleFullscreen = () => {
     sound.playClick(1000);
@@ -37,103 +42,115 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   };
 
   return (
-    <header className="absolute top-0 left-0 right-0 z-30 pointer-events-none px-4 py-3 flex items-center justify-between">
-      {/* Brand & Active Model Info */}
-      <div className="flex items-center gap-3 pointer-events-auto">
-        <div className="h-9 w-9 rounded-lg bg-neutral-900/90 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shadow-lg shadow-cyan-950/40">
-          <Cpu className="w-5 h-5" />
+    <header className="absolute top-0 left-0 right-0 z-30 pointer-events-none px-3.5 py-2.5 flex items-center justify-between gap-2">
+      {/* Compact Brand Pill */}
+      <div className="flex items-center gap-2 pointer-events-auto bg-neutral-950/70 backdrop-blur-md border border-white/10 rounded-xl px-2.5 py-1.5 shadow-lg">
+        <div className="h-6 w-6 rounded-md bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
+          <Cpu className="w-3.5 h-3.5" />
         </div>
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="font-orbitron font-extrabold text-xs tracking-widest text-neutral-200 uppercase">
-              INTERACTIVE LAB
-            </span>
-            <span className="px-1.5 py-0.5 text-[9px] font-mono-code rounded uppercase tracking-wider font-semibold bg-cyan-950/80 text-cyan-300 border border-cyan-700/40">
-              {currentModel.fileName.includes('lab') ? 'MAIN LEVEL (COMPRESSED)' : currentModel.category}
-            </span>
-          </div>
-          <div className="text-sm font-semibold text-neutral-100 flex items-center gap-2">
-            {currentModel.name}
-            <button
-              onClick={onOpenSpecsModal}
-              className="text-[10px] text-cyan-400 hover:text-cyan-300 underline underline-offset-2 ml-1 cursor-pointer"
-            >
-              Specs
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Model Geometry Stats (Top Center / Desktop) */}
-      <div className="hidden lg:flex items-center gap-4 bg-neutral-900/80 border border-neutral-800/80 px-4 py-1.5 rounded-full pointer-events-auto shadow-md">
-        <div className="flex items-center gap-1.5 text-xs font-mono-code text-neutral-300">
-          <span className="text-[10px] text-neutral-500 uppercase tracking-wider">Polygons:</span>
-          <span className="text-cyan-400 font-semibold">{stats.polyCount.toLocaleString()}</span>
-        </div>
-        <div className="w-px h-3 bg-neutral-800" />
-        <div className="flex items-center gap-1.5 text-xs font-mono-code text-neutral-300">
-          <span className="text-[10px] text-neutral-500 uppercase tracking-wider">Meshes:</span>
-          <span className="text-cyan-400 font-semibold">{stats.meshCount}</span>
-        </div>
-        <div className="w-px h-3 bg-neutral-800" />
-        <div className="flex items-center gap-1.5 text-xs font-mono-code text-neutral-300">
-          <span className="text-[10px] text-neutral-500 uppercase tracking-wider">Spawn:</span>
-          <span className="text-cyan-400 font-semibold">player-spawn</span>
-        </div>
-      </div>
-
-      {/* Top Right Quick Action Buttons */}
-      <div className="flex items-center gap-2 pointer-events-auto">
-        {/* Respawn Button */}
+        <span className="font-orbitron font-bold text-[11px] tracking-wider text-neutral-100 uppercase">
+          Interactive Lab
+        </span>
+        <span className="w-px h-3.5 bg-white/10" />
         <button
-          onClick={onRespawnAtSpawn}
-          title="Teleport to player-spawn [P]"
-          className="px-2.5 py-1.5 rounded-lg bg-cyan-950/80 hover:bg-cyan-900/90 border border-cyan-500/50 text-cyan-300 hover:text-white transition-all cursor-pointer flex items-center gap-1.5 text-xs font-mono-code font-semibold shadow-md"
+          onClick={onOpenSpecsModal}
+          className="text-[11px] font-mono-code text-neutral-400 hover:text-cyan-300 transition-colors cursor-pointer"
         >
-          <Navigation className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="hidden sm:inline">player-spawn [P]</span>
+          Specs
         </button>
+      </div>
 
-        {/* View Mode Switcher */}
-        <button
-          onClick={onToggleViewMode}
-          title={viewMode === 'walk' ? 'Switch to Orbit / Free Camera [V]' : 'Switch to Player Walk Mode [V]'}
-          className="px-2.5 py-1.5 rounded-lg bg-neutral-900/90 hover:bg-neutral-800 border border-neutral-700/80 text-neutral-200 hover:text-cyan-400 transition-all cursor-pointer flex items-center gap-1.5 text-xs font-mono-code font-medium shadow-md"
-        >
-          {viewMode === 'walk' ? (
+      {/* Right Action Cluster */}
+      <div className="flex items-center gap-1.5 pointer-events-auto">
+        {pilotState?.controlMode === 'bot' ? (
+          <>
+            {pilotState.activeUnitId !== 'minotaur' && (
+              <div className="hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-neutral-950/75 backdrop-blur-md border border-white/10 text-[11px] font-mono-code text-cyan-300">
+                <span>
+                  {pilotState.primaryCounterLabel ?? 'Abatidos'}:{' '}
+                  {pilotState.activeUnitId === 'trash-man' || pilotState.activeUnitId === 'ball-bot'
+                    ? pilotState.primaryCounterValue ?? 0
+                    : `${pilotState.primaryCounterValue ?? pilotState.dummiesDown}/${pilotState.primaryCounterTotal ?? (pilotState.totalDummies || 3)}`}
+                </span>
+              </div>
+            )}
+            {onResetDummies && (
+              <button
+                onClick={onResetDummies}
+                title="Reiniciar sala [R]"
+                className="p-2 rounded-xl bg-neutral-950/75 hover:bg-neutral-900 backdrop-blur-md border border-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <button
+              onClick={onExitBotControl}
+              title="Volver al laboratorio [Backspace]"
+              className="px-3 py-1.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 border border-amber-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-mono-code font-semibold shadow-lg"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Volver al Lab</span>
+            </button>
+          </>
+        ) : (
+          pilotState?.canUsePedestal &&
+          onEnterBotControl && (
+            <button
+              onClick={onEnterBotControl}
+              title="Pilotar modelo desde el Control Pedestal [E]"
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-mono-code font-semibold shadow-md"
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Pedestal [E]</span>
+            </button>
+          )
+        )}
+
+        {/* Compact Utility Cluster */}
+        <div className="flex items-center gap-1 bg-neutral-950/70 backdrop-blur-md border border-white/10 rounded-xl p-1 shadow-lg">
+          {pilotState?.controlMode !== 'bot' && (
             <>
-              <Footprints className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">First-Person</span>
-            </>
-          ) : (
-            <>
-              <Eye className="w-3.5 h-3.5 text-cyan-400" />
-              <span className="hidden sm:inline">Orbit View</span>
+              <button
+                onClick={onToggleViewMode}
+                title={viewMode === 'walk' ? 'Cambiar a cámara libre [V]' : 'Cambiar a primera persona [V]'}
+                className="px-2 py-1 rounded-lg hover:bg-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code"
+              >
+                {viewMode === 'walk' ? (
+                  <>
+                    <Footprints className="w-3.5 h-3.5 text-cyan-400" />
+                    <span className="hidden sm:inline">Walk</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                    <span className="hidden sm:inline">Orbit</span>
+                  </>
+                )}
+              </button>
+              <button
+                onClick={onRespawnAtSpawn}
+                title="Volver al inicio [P]"
+                className="p-1.5 rounded-lg hover:bg-white/10 text-neutral-300 hover:text-cyan-300 transition-colors cursor-pointer"
+              >
+                <Navigation className="w-3.5 h-3.5" />
+              </button>
             </>
           )}
-        </button>
-
-        <button
-          onClick={onResetView}
-          title="Reset Camera View [R]"
-          className="p-2 rounded-lg bg-neutral-900/80 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-cyan-400 transition-colors cursor-pointer"
-        >
-          <RotateCcw className="w-4 h-4" />
-        </button>
-        <button
-          onClick={onToggleAudio}
-          title={audioEnabled ? 'Mute Interface Sound [M]' : 'Unmute Interface Sound [M]'}
-          className="p-2 rounded-lg bg-neutral-900/80 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-cyan-400 transition-colors cursor-pointer"
-        >
-          {audioEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-neutral-500" />}
-        </button>
-        <button
-          onClick={toggleFullscreen}
-          title="Toggle Fullscreen"
-          className="p-2 rounded-lg bg-neutral-900/80 hover:bg-neutral-800 border border-neutral-800 text-neutral-300 hover:text-cyan-400 transition-colors cursor-pointer"
-        >
-          <Maximize2 className="w-4 h-4" />
-        </button>
+          <button
+            onClick={onToggleAudio}
+            title={audioEnabled ? 'Silenciar audio [M]' : 'Activar audio [M]'}
+            className="p-1.5 rounded-lg hover:bg-white/10 text-neutral-300 hover:text-cyan-300 transition-colors cursor-pointer"
+          >
+            {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5 text-neutral-500" />}
+          </button>
+          <button
+            onClick={toggleFullscreen}
+            title="Pantalla completa"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-neutral-300 hover:text-cyan-300 transition-colors cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </header>
   );

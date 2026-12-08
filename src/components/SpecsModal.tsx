@@ -1,6 +1,6 @@
 import React from 'react';
 import { ModelItem } from '../data/models';
-import { X, Cpu, ShieldCheck, Terminal, Compass } from 'lucide-react';
+import { X, Cpu, ShieldCheck, Terminal } from 'lucide-react';
 import { sound } from '../utils/audio';
 
 interface SpecsModalProps {
@@ -61,19 +61,6 @@ export const SpecsModal: React.FC<SpecsModalProps> = ({
             </p>
           </div>
 
-          {/* Interactive Raycast Pick Info if clicked recently */}
-          {selectedObjectName && (
-            <div className="p-3.5 rounded-xl bg-cyan-950/40 border border-cyan-500/30">
-              <div className="text-xs font-semibold text-cyan-300 flex items-center gap-1.5 mb-1 font-mono-code">
-                <Compass className="w-3.5 h-3.5 text-cyan-400" />
-                Active Raycast Focus: {selectedObjectName}
-              </div>
-              <p className="text-xs text-neutral-300 font-mono-code">
-                {selectedObjectInfo}
-              </p>
-            </div>
-          )}
-
           {/* Technical Specifications Grid */}
           <div>
             <div className="text-xs font-mono-code text-neutral-400 uppercase tracking-wide mb-2.5 flex items-center gap-1.5">
@@ -100,7 +87,7 @@ export const SpecsModal: React.FC<SpecsModalProps> = ({
           {/* System Integrity & File Info */}
           <div className="p-4 rounded-xl bg-neutral-950/40 border border-neutral-800/60 flex items-center justify-between text-xs font-mono-code text-neutral-400">
             <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <ShieldCheck className="w-4 h-4 text-[#38BDF8]" />
               <span>GLTF 2.0 Binary Container</span>
             </div>
             <span className="text-neutral-500">File: {model.fileName}</span>
