@@ -44,6 +44,7 @@ function rootGlbPlugin(): Plugin {
 
 // https://vitejs.dev/config/
 export default defineConfig({
+  base: './',
   plugins: [react(), tailwindcss(), rootGlbPlugin()],
   assetsInclude: ['**/*.glb', '**/*.gltf'],
   build: {
