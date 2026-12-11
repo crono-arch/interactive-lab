@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyDataSlateTexturesAndUVs } from './dataSlateTextures';
 import { applyWhiteBoardTexturesAndUVs } from './whiteBoardTextures';
+import { loadGlbCached } from './fastGltfLoader';
 
 export interface SpawnerEntry {
   spawnerName: string;
@@ -219,23 +220,70 @@ function findAnchorInsideExternalTemplate(
   return best ? (best as { obj: THREE.Object3D; score: number }).obj : null;
 }
 
-function isExternalTemplateAlreadyInScene(
-  root: THREE.Object3D,
-  templateRoot: THREE.Object3D,
-  parsed: ParsedSpawner
-): boolean {
+function collectOriginalSceneNames(root: THREE.Object3D): Set<string> {
   const existingNames = new Set<string>();
-  const collectOriginalNames = (obj: THREE.Object3D) => {
+  const walk = (obj: THREE.Object3D) => {
     if (obj !== root && (obj.userData?.isSpawnedExternalModel || obj.name.endsWith('_spawned_model'))) {
       return;
     }
     if (obj.name) existingNames.add(normalizeKey(obj.name));
     for (const child of obj.children) {
-      collectOriginalNames(child);
+      walk(child);
     }
   };
-  collectOriginalNames(root);
+  walk(root);
+  return existingNames;
+}
 
+function hasInSceneVisualCounterpart(
+  existingNames: Set<string>,
+  parsed: ParsedSpawner
+): boolean {
+  const base = parsed.compactBase;
+  const baseNoDigits = stripTrailingDigits(base);
+  // Modular testing rooms always load from external GLBs even if anchor nodes ("room spawn") exist
+  if (
+    base === 'room' ||
+    base === 'waterbotrange' ||
+    base === 'range' ||
+    base === 'shootingrange'
+  ) {
+    return false;
+  }
+
+  const aliases: Record<string, string[]> = {
+    slate: ['dataslate', 'slate'],
+    dataslate: ['dataslate', 'slate'],
+    tube: ['labtube', 'tube'],
+    labtube: ['labtube', 'tube'],
+    pulli: ['pulli'],
+    whiteboard: ['whiteboard'],
+    board: ['whiteboard'],
+    desk: ['desk'],
+  };
+
+  const keysToCheck = aliases[base] || aliases[baseNoDigits] || [];
+  if (keysToCheck.length === 0) return false;
+
+  for (const existing of existingNames) {
+    if (existing.endsWith('spawner') || existing.endsWith('spawn') || existing.endsWith('hold')) {
+      continue;
+    }
+    const existingNoDigits = stripTrailingDigits(existing);
+    for (const key of keysToCheck) {
+      if (existing === key || existingNoDigits === key) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isExternalTemplateAlreadyInScene(
+  existingNames: Set<string>,
+  templateRoot: THREE.Object3D,
+  parsed: ParsedSpawner
+): boolean {
   const base = parsed.compactBase;
   const baseNoDigits = stripTrailingDigits(base);
   const templateDistinctNodes: string[] = [];
@@ -314,10 +362,13 @@ export function alignObjectToWorldPosition(
 
 export async function resolveAndPairSpawners(
   root: THREE.Object3D,
-  loader: GLTFLoader,
+  _loader: GLTFLoader,
   options?: {
     onExternalMeshCreated?: (mesh: THREE.Mesh) => void;
     isCancelled?: () => boolean;
+    /** Normalized spawner bases (e.g. 'shardbox', 'room') to mount asynchronously in the background without blocking startup */
+    deferExternalBases?: string[];
+    onDeferredSpawnerResolved?: (entry: SpawnerEntry) => void;
   }
 ): Promise<SpawnerEntry[]> {
   root.updateMatrixWorld(true);
@@ -334,45 +385,61 @@ export async function resolveAndPairSpawners(
     }
   });
 
+  const existingSceneNames = collectOriginalSceneNames(root);
+  const deferredSet = new Set((options?.deferExternalBases || []).map((k) => normalizeKey(k)));
   const claimedCounterparts = new Set<THREE.Object3D>();
   const results: SpawnerEntry[] = [];
-  const externalModelCache = new Map<string, THREE.Group>();
+  const externalModelPromiseCache = new Map<string, Promise<THREE.Group | null>>();
 
   const loadExternalTemplate = (rawUrl: string): Promise<THREE.Group | null> => {
     const normalizedUrl = rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`;
-    const cached = externalModelCache.get(normalizedUrl);
-    if (cached) return Promise.resolve(cached);
+    const existingPromise = externalModelPromiseCache.get(normalizedUrl);
+    if (existingPromise) return existingPromise;
 
     const fileName = normalizedUrl.split('/').pop() || normalizedUrl;
     const candidateFetchUrls = Array.from(
       new Set([
-        normalizedUrl,
-        `/models/${fileName}`,
-        `/${fileName}`,
+        encodeURI(normalizedUrl),
+        encodeURI(`/models/${fileName}`),
+        encodeURI(`/${fileName}`),
       ])
     );
 
-    return new Promise((resolve) => {
-      let idx = 0;
-      const tryNext = () => {
-        if (idx >= candidateFetchUrls.length) {
-          resolve(null);
-          return;
-        }
-        const fetchUrl = `${encodeURI(candidateFetchUrls[idx])}?v=${Date.now()}`;
-        idx++;
-        loader.load(
-          fetchUrl,
-          (gltf) => {
-            externalModelCache.set(normalizedUrl, gltf.scene);
-            resolve(gltf.scene);
-          },
-          undefined,
-          () => tryNext()
-        );
-      };
-      tryNext();
-    });
+    const p = loadGlbCached(candidateFetchUrls)
+      .then(({ gltf }) => gltf.scene)
+      .catch(() => null);
+
+    externalModelPromiseCache.set(normalizedUrl, p);
+    return p;
+  };
+
+  const resolveExternalCandidates = (parsed: ParsedSpawner): Array<{ url: string; label: string }> => {
+    const mapped = findExternalModelUrl(parsed);
+    if (mapped) {
+      return [{ url: mapped.url, label: mapped.label }];
+    }
+    const spaceName = parsed.rawPrefix.replace(/[_-]+/g, ' ').trim();
+    return [
+      { url: `/models/${parsed.rawPrefix}.glb`, label: `${parsed.rawPrefix}.glb` },
+      { url: `/models/${spaceName}.glb`, label: `${spaceName}.glb` },
+    ];
+  };
+
+  const loadFirstMatchingExternal = async (
+    parsed: ParsedSpawner
+  ): Promise<{ template: THREE.Group | null; label: string }> => {
+    // Skip network requests completely when visual counterparts are already authored inside laboratoy3.glb
+    if (hasInSceneVisualCounterpart(existingSceneNames, parsed)) {
+      return { template: null, label: '' };
+    }
+    const candidateUrls = resolveExternalCandidates(parsed);
+    for (const candidate of candidateUrls) {
+      const tpl = await loadExternalTemplate(candidate.url);
+      if (tpl) {
+        return { template: tpl, label: candidate.label };
+      }
+    }
+    return { template: null, label: '' };
   };
 
   const spawnerBaseCounts = new Map<string, number>();
@@ -380,36 +447,52 @@ export async function resolveAndPairSpawners(
     spawnerBaseCounts.set(parsed.compactBase, (spawnerBaseCounts.get(parsed.compactBase) || 0) + 1);
   }
 
-  for (const { node: spawnerNode, parsed } of spawners) {
-    if (options?.isCancelled?.()) break;
+  // Partition spawners into immediate vs deferred background loads so heavy decorative props
+  // (e.g. shard-storage2.glb) and hidden testing rooms do not block initial walking readiness
+  const immediateSpawners: Array<{ node: THREE.Object3D; parsed: ParsedSpawner }> = [];
+  const deferredSpawners: Array<{ node: THREE.Object3D; parsed: ParsedSpawner }> = [];
 
-    const spawnerWorldPos = new THREE.Vector3();
-    const spawnerWorldQuat = new THREE.Quaternion();
-    spawnerNode.getWorldPosition(spawnerWorldPos);
-    spawnerNode.getWorldQuaternion(spawnerWorldQuat);
-
-    // 1. Check if an external modular GLB exists for this spawner (e.g. room spawner -> water-bot-range.glb)
-    const mapped = findExternalModelUrl(parsed);
-    const spaceName = parsed.rawPrefix.replace(/[_-]+/g, ' ').trim();
-    const candidateUrls: Array<{ url: string; label: string }> = mapped
-      ? [{ url: mapped.url, label: mapped.label }]
-      : [
-          { url: `/models/${parsed.rawPrefix}.glb`, label: `${parsed.rawPrefix}.glb` },
-          { url: `/models/${spaceName}.glb`, label: `${spaceName}.glb` },
-        ];
-
-    let loadedTemplate: THREE.Group | null = null;
-    let loadedLabel = '';
-    for (const candidate of candidateUrls) {
-      loadedTemplate = await loadExternalTemplate(candidate.url);
-      if (loadedTemplate) {
-        loadedLabel = candidate.label;
-        break;
-      }
+  for (const item of spawners) {
+    const base = item.parsed.compactBase;
+    const baseNoDigits = stripTrailingDigits(base);
+    if (deferredSet.has(base) || deferredSet.has(baseNoDigits)) {
+      deferredSpawners.push(item);
+    } else {
+      immediateSpawners.push(item);
     }
+  }
 
-    if (options?.isCancelled?.()) break;
+  // Pre-fetch all immediate external GLBs in parallel instead of a sequential waterfall
+  const immediateExternalResults = await Promise.all(
+    immediateSpawners.map(({ parsed }) => loadFirstMatchingExternal(parsed))
+  );
 
+  const groundDataSlateAboveFloor = (slateObj: THREE.Object3D, floorY = 0.02) => {
+    slateObj.updateMatrixWorld(true);
+    const box = new THREE.Box3();
+    slateObj.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.visible && !child.userData?.isHighlightHelper) {
+        const ln = (child.name || '').toLowerCase();
+        if (!ln.endsWith('_spawned_model') && /(?:^|[\s_-])spawn(?:er)?(?:[._-]?\d+)?$/i.test(ln)) {
+          return;
+        }
+        box.expandByObject(child);
+      }
+    });
+    if (!box.isEmpty() && (box.min.y < floorY || box.min.y > floorY + 0.5)) {
+      slateObj.position.y += floorY - box.min.y;
+      slateObj.updateMatrixWorld(true);
+    }
+  };
+
+  const mountExternalSpawner = (
+    spawnerNode: THREE.Object3D,
+    parsed: ParsedSpawner,
+    loadedTemplate: THREE.Group,
+    loadedLabel: string,
+    spawnerWorldPos: THREE.Vector3,
+    spawnerWorldQuat: THREE.Quaternion
+  ): SpawnerEntry => {
     const isDataSlate =
       parsed.compactBase === 'slate' ||
       parsed.compactBase === 'dataslate' ||
@@ -427,136 +510,182 @@ export async function resolveAndPairSpawners(
       parsed.compactBase === 'shardstorage2' ||
       loadedLabel.toLowerCase().includes('shard-storage');
 
-    const groundDataSlateAboveFloor = (slateObj: THREE.Object3D, floorY = 0.02) => {
-      slateObj.updateMatrixWorld(true);
-      const box = new THREE.Box3();
-      slateObj.traverse((child) => {
-        if (child instanceof THREE.Mesh && child.visible && !child.userData?.isHighlightHelper) {
-          const ln = (child.name || '').toLowerCase();
-          if (!ln.endsWith('_spawned_model') && /(?:^|[\s_-])spawn(?:er)?(?:[._-]?\d+)?$/i.test(ln)) {
-            return;
-          }
-          box.expandByObject(child);
+    if (isWhiteBoard) {
+      const existingBoards: THREE.Object3D[] = [];
+      for (const child of root.children) {
+        if (
+          child.userData?.isWhiteBoard ||
+          (child.userData?.isSpawnedExternalModel && /white[_\s-]*board/i.test(child.name))
+        ) {
+          existingBoards.push(child);
         }
-      });
-      if (!box.isEmpty() && (box.min.y < floorY || box.min.y > floorY + 0.5)) {
-        slateObj.position.y += floorY - box.min.y;
-        slateObj.updateMatrixWorld(true);
       }
+      existingBoards.forEach((stale) => root.remove(stale));
+    }
+
+    const spawnedInstance = loadedTemplate.clone(true);
+    spawnedInstance.name = `${parsed.rawPrefix}${parsed.suffix ? `_${parsed.suffix}` : ''}_spawned_model`;
+    spawnedInstance.userData.isSpawnedExternalModel = true;
+
+    spawnedInstance.updateMatrixWorld(true);
+
+    const anchor = findAnchorInsideExternalTemplate(spawnedInstance, parsed);
+    const rootLocalPos = spawnerWorldPos.clone();
+    root.worldToLocal(rootLocalPos);
+
+    const isModularRoom =
+      parsed.compactBase === 'room' ||
+      parsed.compactBase === 'waterbotrange' ||
+      parsed.compactBase === 'range' ||
+      parsed.compactBase === 'shootingrange' ||
+      loadedLabel.toLowerCase().includes('water-bot-range');
+
+    if (anchor) {
+      const anchorWorldPos = new THREE.Vector3();
+      anchor.getWorldPosition(anchorWorldPos);
+      const offset = rootLocalPos.clone().sub(anchorWorldPos);
+      spawnedInstance.position.add(offset);
+    } else if (isModularRoom) {
+      spawnedInstance.position.set(0, 0, 0);
+      spawnedInstance.quaternion.identity();
+    } else {
+      spawnedInstance.position.copy(rootLocalPos);
+      const rootWorldQuat = new THREE.Quaternion();
+      root.getWorldQuaternion(rootWorldQuat);
+      spawnedInstance.quaternion.copy(rootWorldQuat.invert().multiply(spawnerWorldQuat));
+    }
+
+    if (isDataSlate) {
+      spawnerNode.visible = false;
+      groundDataSlateAboveFloor(spawnedInstance, 0.02);
+      applyDataSlateTexturesAndUVs(spawnedInstance);
+    } else if (isWhiteBoard) {
+      spawnerNode.visible = false;
+      spawnerNode.castShadow = false;
+      spawnerNode.receiveShadow = false;
+      if (anchor && /(?:^|[\s_-])spawn(?:er)?(?:[._-]?\d+)?$/i.test(anchor.name.toLowerCase())) {
+        anchor.visible = false;
+        anchor.castShadow = false;
+        anchor.receiveShadow = false;
+      }
+      applyWhiteBoardTexturesAndUVs(spawnedInstance);
+    } else if (isShardStorage) {
+      spawnerNode.visible = false;
+      spawnerNode.castShadow = false;
+      spawnerNode.receiveShadow = false;
+      if (anchor && /(?:^|[\s_-])spawn(?:er)?(?:[._-]?\d+)?$/i.test(anchor.name.toLowerCase())) {
+        anchor.visible = false;
+        anchor.castShadow = false;
+        anchor.receiveShadow = false;
+      }
+    }
+
+    spawnedInstance.traverse((obj) => {
+      if (obj.userData?.isHighlightHelper) return;
+      if (obj instanceof THREE.Mesh && obj.visible) {
+        const mats = obj.material ? (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
+        const isGlassMesh =
+          isShardStorage &&
+          mats.some((m) => (m.name || '').toLowerCase().includes('glass'));
+
+        obj.castShadow = !isGlassMesh;
+        obj.receiveShadow = true;
+
+        mats.forEach((m) => {
+          if ('envMapIntensity' in m) m.envMapIntensity = 1.3;
+          if (isShardStorage && (m.name || '').toLowerCase().includes('glass')) {
+            const phys = m as THREE.MeshPhysicalMaterial;
+            if ('transmission' in phys) phys.transmission = 0;
+            phys.transparent = true;
+            phys.opacity = 0.22;
+            phys.depthWrite = false;
+            phys.roughness = 0.08;
+          }
+        });
+        options?.onExternalMeshCreated?.(obj);
+      }
+    });
+
+    root.add(spawnedInstance);
+    spawnedInstance.updateMatrixWorld(true);
+
+    return {
+      spawnerName: spawnerNode.name,
+      baseName: parsed.rawPrefix,
+      counterpartName: loadedLabel,
+      source: 'external-glb',
+      worldPosition: [spawnerWorldPos.x, spawnerWorldPos.y, spawnerWorldPos.z],
+      spawnerObject: spawnerNode,
+      counterpartObject: spawnedInstance,
     };
+  };
+
+  // Launch deferred spawner downloads in parallel without awaiting them before walking starts
+  for (const { node: spawnerNode, parsed } of deferredSpawners) {
+    const spawnerWorldPos = new THREE.Vector3();
+    const spawnerWorldQuat = new THREE.Quaternion();
+    spawnerNode.getWorldPosition(spawnerWorldPos);
+    spawnerNode.getWorldQuaternion(spawnerWorldQuat);
+
+    // Hide the placeholder spawner box immediately while its external model streams in
+    if (
+      parsed.compactBase === 'shardbox' ||
+      parsed.compactBase === 'shard' ||
+      parsed.compactBase === 'shardstorage' ||
+      parsed.compactBase === 'shardstorage2'
+    ) {
+      spawnerNode.visible = false;
+      spawnerNode.castShadow = false;
+      spawnerNode.receiveShadow = false;
+    }
+
+    loadFirstMatchingExternal(parsed).then(({ template, label }) => {
+      if (options?.isCancelled?.() || !template) return;
+      if (isExternalTemplateAlreadyInScene(existingSceneNames, template, parsed)) return;
+      const entry = mountExternalSpawner(
+        spawnerNode,
+        parsed,
+        template,
+        label,
+        spawnerWorldPos,
+        spawnerWorldQuat
+      );
+      options?.onDeferredSpawnerResolved?.(entry);
+    });
+  }
+
+  for (let i = 0; i < immediateSpawners.length; i++) {
+    if (options?.isCancelled?.()) break;
+    const { node: spawnerNode, parsed } = immediateSpawners[i];
+    const { template: loadedTemplate, label: loadedLabel } = immediateExternalResults[i];
+
+    const spawnerWorldPos = new THREE.Vector3();
+    const spawnerWorldQuat = new THREE.Quaternion();
+    spawnerNode.getWorldPosition(spawnerWorldPos);
+    spawnerNode.getWorldQuaternion(spawnerWorldQuat);
+
+    const isDataSlate =
+      parsed.compactBase === 'slate' ||
+      parsed.compactBase === 'dataslate' ||
+      loadedLabel.toLowerCase().includes('data slate');
+
+    const isWhiteBoard =
+      parsed.compactBase === 'whiteboard' ||
+      parsed.compactBase === 'board' ||
+      loadedLabel.toLowerCase().includes('white board');
 
     // 2. If external GLB has new geometry NOT already present in the loaded scene, spawn & align it
-    if (loadedTemplate && !isExternalTemplateAlreadyInScene(root, loadedTemplate, parsed)) {
-      if (isWhiteBoard) {
-        const existingBoards: THREE.Object3D[] = [];
-        for (const child of root.children) {
-          if (
-            child.userData?.isWhiteBoard ||
-            (child.userData?.isSpawnedExternalModel && /white[_\s-]*board/i.test(child.name))
-          ) {
-            existingBoards.push(child);
-          }
-        }
-        existingBoards.forEach((stale) => root.remove(stale));
-      }
-
-      const spawnedInstance = loadedTemplate.clone(true);
-      spawnedInstance.name = `${parsed.rawPrefix}${parsed.suffix ? `_${parsed.suffix}` : ''}_spawned_model`;
-      spawnedInstance.userData.isSpawnedExternalModel = true;
-
-      spawnedInstance.updateMatrixWorld(true);
-
-      const anchor = findAnchorInsideExternalTemplate(spawnedInstance, parsed);
-      const rootLocalPos = spawnerWorldPos.clone();
-      root.worldToLocal(rootLocalPos);
-
-      const isModularRoom =
-        parsed.compactBase === 'room' ||
-        parsed.compactBase === 'waterbotrange' ||
-        parsed.compactBase === 'range' ||
-        parsed.compactBase === 'shootingrange' ||
-        loadedLabel.toLowerCase().includes('water-bot-range');
-
-      if (anchor) {
-        // Align external GLB so its counterpart anchor node lands at spawner's exact position
-        const anchorWorldPos = new THREE.Vector3();
-        anchor.getWorldPosition(anchorWorldPos);
-        const offset = rootLocalPos.clone().sub(anchorWorldPos);
-        spawnedInstance.position.add(offset);
-      } else if (isModularRoom) {
-        // Modular testing rooms without a dedicated "room spawn" anchor are authored directly in 1:1 lab world coordinates
-        spawnedInstance.position.set(0, 0, 0);
-        spawnedInstance.quaternion.identity();
-      } else {
-        spawnedInstance.position.copy(rootLocalPos);
-        const rootWorldQuat = new THREE.Quaternion();
-        root.getWorldQuaternion(rootWorldQuat);
-        spawnedInstance.quaternion.copy(rootWorldQuat.invert().multiply(spawnerWorldQuat));
-      }
-
-      if (isDataSlate) {
-        spawnerNode.visible = false;
-        groundDataSlateAboveFloor(spawnedInstance, 0.02);
-        applyDataSlateTexturesAndUVs(spawnedInstance);
-      } else if (isWhiteBoard) {
-        spawnerNode.visible = false;
-        spawnerNode.castShadow = false;
-        spawnerNode.receiveShadow = false;
-        if (anchor && /(?:^|[\s_-])spawn(?:er)?(?:[._-]?\d+)?$/i.test(anchor.name.toLowerCase())) {
-          anchor.visible = false;
-          anchor.castShadow = false;
-          anchor.receiveShadow = false;
-        }
-        applyWhiteBoardTexturesAndUVs(spawnedInstance);
-      } else if (isShardStorage) {
-        spawnerNode.visible = false;
-        spawnerNode.castShadow = false;
-        spawnerNode.receiveShadow = false;
-        if (anchor && /(?:^|[\s_-])spawn(?:er)?(?:[._-]?\d+)?$/i.test(anchor.name.toLowerCase())) {
-          anchor.visible = false;
-          anchor.castShadow = false;
-          anchor.receiveShadow = false;
-        }
-      }
-
-      spawnedInstance.traverse((obj) => {
-        if (obj.userData?.isHighlightHelper) return;
-        if (obj instanceof THREE.Mesh && obj.visible) {
-          const mats = obj.material ? (Array.isArray(obj.material) ? obj.material : [obj.material]) : [];
-          const isGlassMesh =
-            isShardStorage &&
-            mats.some((m) => (m.name || '').toLowerCase().includes('glass'));
-
-          obj.castShadow = !isGlassMesh;
-          obj.receiveShadow = true;
-
-          mats.forEach((m) => {
-            if ('envMapIntensity' in m) m.envMapIntensity = 1.3;
-            if (isShardStorage && (m.name || '').toLowerCase().includes('glass')) {
-              const phys = m as THREE.MeshPhysicalMaterial;
-              if ('transmission' in phys) phys.transmission = 0;
-              phys.transparent = true;
-              phys.opacity = 0.22;
-              phys.depthWrite = false;
-              phys.roughness = 0.08;
-            }
-          });
-          options?.onExternalMeshCreated?.(obj);
-        }
-      });
-
-      root.add(spawnedInstance);
-      spawnedInstance.updateMatrixWorld(true);
-
-      results.push({
-        spawnerName: spawnerNode.name,
-        baseName: parsed.rawPrefix,
-        counterpartName: loadedLabel,
-        source: 'external-glb',
-        worldPosition: [spawnerWorldPos.x, spawnerWorldPos.y, spawnerWorldPos.z],
-        spawnerObject: spawnerNode,
-        counterpartObject: spawnedInstance,
-      });
+    if (loadedTemplate && !isExternalTemplateAlreadyInScene(existingSceneNames, loadedTemplate, parsed)) {
+      results.push(
+        mountExternalSpawner(
+          spawnerNode,
+          parsed,
+          loadedTemplate,
+          loadedLabel,
+          spawnerWorldPos,
+          spawnerWorldQuat
+        )
+      );
       continue;
     }
 

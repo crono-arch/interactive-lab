@@ -511,7 +511,7 @@ export function createBallBotRaceHullMaterial(options: RaceHullOptions): THREE.M
 export function createBallBotRaceSphereMaterial(): THREE.MeshPhysicalMaterial {
   return createBallBotRaceHullMaterial({
     localRadius: 1.0,
-    localCenterY: 0.0,
+    localCenterY: 0.1024,
     hasTopCollar: true,
     isQuadruped: false,
   });

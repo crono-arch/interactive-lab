@@ -5,6 +5,7 @@ import { HeaderBar } from './components/HeaderBar';
 import { BottomDock } from './components/BottomDock';
 import { SpecsModal } from './components/SpecsModal';
 import { ObjectivesPanel, ExperimentProgress } from './components/ObjectivesPanel';
+import { StartupLoadingScreen, StartupLoadState } from './components/StartupLoadingScreen';
 import {
   CERTIFIABLE_UNIT_MAP,
   CertifiableUnitId,
@@ -32,6 +33,14 @@ export const App: React.FC = () => {
   const [cameraPresetTarget, setCameraPresetTarget] = useState<CameraPreset | null>(null);
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
   const [specsModalOpen, setSpecsModalOpen] = useState<boolean>(false);
+  const [startupLoadState, setStartupLoadState] = useState<StartupLoadState>({
+    ready: false,
+    progress: 4,
+    stage: 'Iniciando laboratorio',
+    detail: 'Preparando motor gráfico 3D...',
+  });
+  const startupReadyRef = useRef<boolean>(false);
+  startupReadyRef.current = startupLoadState.ready;
 
   // Rail State & Controller
   const [railState, setRailState] = useState<RailState>({
@@ -269,6 +278,7 @@ export const App: React.FC = () => {
   // Keyboard shortcut listener
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!startupReadyRef.current) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
       if (pilotModeRef.current === 'bot') {
@@ -405,6 +415,7 @@ export const App: React.FC = () => {
           onPilotStateChange={setPilotState}
           certificationState={certificationState}
           onUnitCalibrated={handleUnitCalibrated}
+          onStartupLoadStateChange={setStartupLoadState}
         />
       </div>
 
@@ -484,6 +495,9 @@ export const App: React.FC = () => {
         selectedObjectName={selectedObjectName}
         selectedObjectInfo={selectedObjectInfo}
       />
+
+      {/* Full-Screen Startup Loading Screen until 3D Lab is fully ready to walk */}
+      <StartupLoadingScreen state={startupLoadState} />
     </div>
   );
 };

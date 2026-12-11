@@ -74,6 +74,7 @@ export interface TrainingRoomController {
   floorY: number;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   cameraBounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  arenaLightConfig: { pos: THREE.Vector3; distance: number } | null;
   clampPosition: (pos: THREE.Vector3, margin?: number) => void;
   mountGuardianSpireEnemy: (template: THREE.Group) => void;
   applyStrike: (
@@ -175,6 +176,8 @@ export interface TrashCollectionController {
   getActiveTrashCount: () => number;
   getTotalTrashCount: () => number;
   getMaxTrashCount: () => number;
+  holeLightPos: THREE.Vector3;
+  getHoleLightIntensity: () => number;
   dispose: () => void;
 }
 
@@ -1159,13 +1162,14 @@ export function prepareTrainingRoom(
     }
   }
 
-  // Single optimized overhead light for circular boss arena (keeps total room lights lean for high FPS)
+  // Arena lighting config driven by constant scene-level room light rig (zero shader recompilation)
+  let arenaLightConfig: { pos: THREE.Vector3; distance: number } | null = null;
   if (hasCircularArena) {
     const lightY = Math.min(13.5, Math.max(8.6, arenaRadius * 0.36));
-    const arenaLight = new THREE.PointLight(0x86efac, 64, Math.max(76, arenaRadius * 3.0), 1.1);
-    arenaLight.position.set(arenaCenterX, lightY, arenaCenterZ);
-    arenaLight.userData.isHighlightHelper = true;
-    roomRoot.add(arenaLight);
+    arenaLightConfig = {
+      pos: new THREE.Vector3(arenaCenterX, lightY, arenaCenterZ),
+      distance: Math.max(76, arenaRadius * 3.0),
+    };
   }
 
   const clampPosition = (pos: THREE.Vector3, margin: number = 1.8) => {
@@ -1587,12 +1591,6 @@ export function prepareTrainingRoom(
     });
   }
   drawFightingScoreboard();
-
-  // Single balanced bay PointLight so Minotaur's Training Room stays bright with minimal shader overhead
-  const lightA = new THREE.PointLight(0xe0f2fe, 46, 64, 1.25);
-  lightA.position.set(10.0, 8.6, -31.5);
-  lightA.userData.isHighlightHelper = true;
-  roomRoot.add(lightA);
 
   // Freeze static matrices on immovable architectural room meshes
   roomRoot.updateMatrixWorld(true);
@@ -2740,6 +2738,7 @@ export function prepareTrainingRoom(
     floorY,
     bounds,
     cameraBounds,
+    arenaLightConfig,
     clampPosition,
     mountGuardianSpireEnemy,
     applyStrike,
@@ -3376,24 +3375,9 @@ export function prepareTrashCollectionRoom(
     });
   }
 
-  // Efficient 2-light bay rig (reduced from 4 PointLights to 2):
-  // 1) Central warm-neutral bay key light covering spawn, chute, floor, and scoreboard
-  // 2) Warm amber accent light right at the scrap hole disposal opening
-  const bayMainLight = new THREE.PointLight(0xfefce8, 46, 62, 1.3);
-  bayMainLight.position.set(10.0, 8.2, -31.5);
-  bayMainLight.userData.isHighlightHelper = true;
-  bayMainLight.matrixAutoUpdate = false;
-  bayMainLight.updateMatrix();
-  roomRoot.add(bayMainLight);
-
-  const holeLight = new THREE.PointLight(0xf59e0b, 18, 24, 1.45);
-  const holeLightLocal = new THREE.Vector3(scrapHoleCenter.x, scrapHoleCenter.y + 0.55, scrapHoleCenter.z + 2.3);
-  roomRoot.worldToLocal(holeLightLocal);
-  holeLight.position.copy(holeLightLocal);
-  holeLight.userData.isHighlightHelper = true;
-  holeLight.matrixAutoUpdate = false;
-  holeLight.updateMatrix();
-  roomRoot.add(holeLight);
+  // World position & dynamic pulse state for the shared scene-level room lights (zero PointLight churn)
+  const holeLightPos = new THREE.Vector3(scrapHoleCenter.x, scrapHoleCenter.y + 0.55, scrapHoleCenter.z + 2.3);
+  let holeLightIntensity = 17;
 
   // Diegetic 3D Gameplay Helpers (zero HUD clutter, zero runtime allocations):
   // 1) Proximity floor ring highlighting the nearest edible trash item within reach
@@ -3936,7 +3920,7 @@ export function prepareTrashCollectionRoom(
 
     const pulseSin = Math.sin(elapsedTime * 3.5);
     scrapHoleMat.emissiveIntensity = 0.85 + pulseSin * 0.18 + scrapHoleFlash * 2.1;
-    holeLight.intensity = 17 + pulseSin * 3 + scrapHoleFlash * 32;
+    holeLightIntensity = 17 + pulseSin * 3 + scrapHoleFlash * 32;
     hopperMat.emissiveIntensity = 0.12 + chuteDispenseFlash * 1.1;
 
     const localFloorY = floorY - roomOriginWorld.y;
@@ -4155,8 +4139,6 @@ export function prepareTrashCollectionRoom(
     trashCubes.length = 0;
     storedScrapVariants.length = 0;
     roomRoot.remove(edibleRingMesh);
-    roomRoot.remove(bayMainLight);
-    roomRoot.remove(holeLight);
     if (trashScoreboardScreen && trashScoreboardScreen.parent) {
       trashScoreboardScreen.parent.remove(trashScoreboardScreen);
     }
@@ -4182,6 +4164,8 @@ export function prepareTrashCollectionRoom(
     getActiveTrashCount,
     getTotalTrashCount,
     getMaxTrashCount: () => MAX_TRASH_CUBES,
+    holeLightPos,
+    getHoleLightIntensity: () => holeLightIntensity,
     dispose,
   };
 }

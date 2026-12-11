@@ -1,14 +1,10 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { ModelItem } from '../data/models';
 import { sound } from '../utils/audio';
-
-THREE.Cache.enabled = true;
+import { getSharedGltfLoader, loadGlbCached } from '../utils/fastGltfLoader';
 import {
   resolveAndPairSpawners,
   alignObjectToWorldPosition,
@@ -54,8 +50,6 @@ import { applyWhiteBoardTexturesAndUVs } from '../utils/whiteBoardTextures';
 import {
   createCyberpunkCableMaterial,
   createIntactLavaLampMaterial,
-  createBrokenLavaLampMaterial,
-  createLavaLampBaseMaterial,
   createDeskDirectionButtonMaterial,
   createFanPropMaterials,
 } from '../utils/cyberpunkTextures';
@@ -95,6 +89,7 @@ import {
   updateWateringBotRotors,
   WateringBotRotorRig,
 } from '../utils/wateringBotRig';
+import { applyWateringBotTextures } from '../utils/wateringBotTexture';
 import {
   buildLevelCollisionWorld,
   movePlayerWithCollisions,
@@ -109,6 +104,7 @@ import {
   createWindowLoadingScreenController,
   WindowLoadingScreenController,
 } from '../utils/windowLoadingScreen';
+import { StartupLoadState } from './StartupLoadingScreen';
 
 function isObjectEffectivelyVisible(obj: THREE.Object3D | null): boolean {
   let curr: THREE.Object3D | null = obj;
@@ -291,6 +287,7 @@ interface LabCanvasProps {
   onPilotStateChange?: (state: PilotState) => void;
   certificationState?: LabCertificationState;
   onUnitCalibrated?: (unitId: CertifiableUnitId) => void;
+  onStartupLoadStateChange?: (state: StartupLoadState) => void;
 }
 
 export const LabCanvas: React.FC<LabCanvasProps> = ({
@@ -324,9 +321,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   onPilotStateChange,
   certificationState,
   onUnitCalibrated,
+  onStartupLoadStateChange,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [, setLoading] = useState<boolean>(true);
+  const loadingRef = useRef<boolean>(true);
+  const onStartupLoadStateChangeRef = useRef(onStartupLoadStateChange);
+  onStartupLoadStateChangeRef.current = onStartupLoadStateChange;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [, setSpawnerEntries] = useState<SpawnerEntry[]>([]);
@@ -424,18 +425,19 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
   const alarmLightRef = useRef<THREE.PointLight | null>(null);
   const tubeLightRef = useRef<THREE.PointLight | null>(null);
+  const roomPrimaryLightRef = useRef<THREE.PointLight | null>(null);
+  const roomSecondaryLightRef = useRef<THREE.PointLight | null>(null);
+  const isSoftwareGlRef = useRef<boolean>(false);
   const playerFlashlightRef = useRef<THREE.SpotLight | null>(null);
   const overheadSpotsRef = useRef<THREE.SpotLight[]>([]);
   const animatedPropEffectsRef = useRef<{
     timeUniforms: Array<{ value: number }>;
     intactLampLight: THREE.PointLight | null;
-    brokenLampLight: THREE.PointLight | null;
     fanBlades: Array<{ obj: THREE.Object3D; speed: number; phase: number; sputter: boolean }>;
     disposables: Array<THREE.Material | THREE.Texture | THREE.BufferGeometry>;
   }>({
     timeUniforms: [],
     intactLampLight: null,
-    brokenLampLight: null,
     fanBlades: [],
     disposables: [],
   });
@@ -586,6 +588,58 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const roomBotGroupRef = useRef<THREE.Group | null>(null);
   const roomBotWaterJetRef = useRef<WaterJetRig | null>(null);
   const roomBotRotorRigRef = useRef<WateringBotRotorRig | null>(null);
+  const roomBotCacheRef = useRef<
+    Partial<
+      Record<
+        RoomUnitId,
+        {
+          group: THREE.Group;
+          waterJetRig?: WaterJetRig | null;
+          rotorRig?: WateringBotRotorRig | null;
+          minotaurRefs?: {
+            inner: THREE.Object3D;
+            innerRestY: number;
+            leftArmPivot: THREE.Group | null;
+            rightArmPivot: THREE.Group | null;
+            leftArmRestPos: THREE.Vector3;
+            rightArmRestPos: THREE.Vector3;
+            leftLegPivot: THREE.Group | null;
+            rightLegPivot: THREE.Group | null;
+            leftLegRestPos: THREE.Vector3;
+            rightLegRestPos: THREE.Vector3;
+            legSpanLocal: number;
+          };
+          trashRefs?: {
+            saws: THREE.Object3D[];
+            faceNode: THREE.Object3D | null;
+            faceRestRotX: number;
+            mouthNode: THREE.Object3D | null;
+            mouthRestRotX: number;
+            inner: THREE.Object3D;
+            innerRestY: number;
+            lHip: THREE.Object3D | null;
+            rHip: THREE.Object3D | null;
+            lKnee: THREE.Object3D | null;
+            rKnee: THREE.Object3D | null;
+            lFoot: THREE.Object3D | null;
+            rFoot: THREE.Object3D | null;
+            legRestRotX: {
+              lHip: number;
+              rHip: number;
+              lKnee: number;
+              rKnee: number;
+              lFoot: number;
+              rFoot: number;
+            };
+          };
+          ballRefs?: {
+            spinPivot: THREE.Group;
+            quadrupedRig: BallBotQuadrupedRig | null;
+          };
+        }
+      >
+    >
+  >({});
   const wateringBotFlightInputRef = useRef<{
     forward: number;
     strafe: number;
@@ -997,11 +1051,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       roomBotPitchRef.current = -0.08;
       ballSpinPivotRef.current?.quaternion.identity();
       const onTrackNow = racingRoomCtrlRef.current.isOnTrack();
-      if (ballSpinPivotRef.current) ballSpinPivotRef.current.visible = onTrackNow;
+      if (ballSpinPivotRef.current) {
+        ballSpinPivotRef.current.visible = onTrackNow || !ballQuadrupedRigRef.current;
+      }
       if (ballQuadrupedRigRef.current) {
         ballQuadrupedRigRef.current.root.visible = !onTrackNow;
         ballQuadrupedRigRef.current.setFacingYaw(nextYaw);
       }
+      lastRaceHudRef.current.onTrack = onTrackNow;
+      lastRaceHudRef.current.onTeleporter = false;
+      setRaceOnTrackUi(onTrackNow);
+      setBallOnTeleporterUi(false);
       ballIsGroundedRef.current = true;
       sound.playClick(1050);
       notifyPilotState();
@@ -1441,11 +1501,72 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       );
     }
 
+    const shouldShowUnderConstruction = Boolean(selectedTargetIdRef.current && !activeRoom);
     if (underConstructionSignRef.current) {
-      const shouldShowUnderConstruction = Boolean(selectedTargetIdRef.current && !activeRoom);
       underConstructionSignRef.current.group.visible = shouldShowUnderConstruction;
       if (shouldShowUnderConstruction) {
         underConstructionSignRef.current.setModelLabel(selectedTargetLabelRef.current);
+      }
+    }
+
+    // Re-aim the 2 permanent scene-level room PointLights without adding/removing lights
+    // (keeps NUM_POINT_LIGHTS strictly constant -> zero WebGL shader recompilations on room switch)
+    const primaryRoomLight = roomPrimaryLightRef.current;
+    const secondaryRoomLight = roomSecondaryLightRef.current;
+    if (primaryRoomLight && secondaryRoomLight) {
+      if (activeRoom === 'training-room' && trainingRoomCtrlRef.current) {
+        const tCtrl = trainingRoomCtrlRef.current;
+        primaryRoomLight.color.setHex(0xe0f2fe);
+        primaryRoomLight.position.set(10.0, 8.6, -31.5);
+        primaryRoomLight.distance = 64;
+        primaryRoomLight.decay = 1.25;
+        primaryRoomLight.intensity = 46;
+        if (tCtrl.arenaLightConfig) {
+          secondaryRoomLight.color.setHex(0x86efac);
+          secondaryRoomLight.position.copy(tCtrl.arenaLightConfig.pos);
+          secondaryRoomLight.distance = tCtrl.arenaLightConfig.distance;
+          secondaryRoomLight.decay = 1.1;
+          secondaryRoomLight.intensity = 64;
+        } else {
+          secondaryRoomLight.intensity = 0;
+        }
+      } else if (activeRoom === 'trash-collection' && trashCollectionCtrlRef.current) {
+        const tcCtrl = trashCollectionCtrlRef.current;
+        primaryRoomLight.color.setHex(0xfefce8);
+        primaryRoomLight.position.set(10.0, 8.2, -31.5);
+        primaryRoomLight.distance = 62;
+        primaryRoomLight.decay = 1.3;
+        primaryRoomLight.intensity = 46;
+
+        secondaryRoomLight.color.setHex(0xf59e0b);
+        secondaryRoomLight.position.copy(tcCtrl.holeLightPos);
+        secondaryRoomLight.distance = 24;
+        secondaryRoomLight.decay = 1.45;
+        secondaryRoomLight.intensity = tcCtrl.getHoleLightIntensity();
+      } else if (activeRoom === 'racing-room' && racingRoomCtrlRef.current) {
+        const rCtrl = racingRoomCtrlRef.current;
+        primaryRoomLight.color.setHex(0x7dd3fc);
+        primaryRoomLight.position.set(11.0, 7.2, -22.0);
+        primaryRoomLight.distance = 36;
+        primaryRoomLight.decay = 1.3;
+        primaryRoomLight.intensity = rCtrl.isOnTrack() ? 0 : 2.6;
+
+        secondaryRoomLight.color.setHex(0xe0f2fe);
+        secondaryRoomLight.position.copy(rCtrl.trackLightPos);
+        secondaryRoomLight.distance = 260;
+        secondaryRoomLight.decay = 0.7;
+        secondaryRoomLight.intensity = 6.2;
+      } else if (shouldShowUnderConstruction && underConstructionSignRef.current) {
+        const signPos = underConstructionSignRef.current.group.position;
+        primaryRoomLight.color.setHex(0xfde68a);
+        primaryRoomLight.position.set(signPos.x, signPos.y + 6.2, signPos.z + 4.8);
+        primaryRoomLight.distance = 26;
+        primaryRoomLight.decay = 1.25;
+        primaryRoomLight.intensity = 4.2;
+        secondaryRoomLight.intensity = 0;
+      } else {
+        primaryRoomLight.intensity = 0;
+        secondaryRoomLight.intensity = 0;
       }
     }
 
@@ -1527,38 +1648,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     }
   }, [getModelInFrontOfDesk, onDeskSelectionStateChange]);
 
+  // Hide the active cached room bot without tearing down geometry/materials/shaders (instant O(1) room switching)
   const disposeRoomBot = useCallback(() => {
-    ballQuadrupedRigRef.current?.dispose();
-    ballQuadrupedRigRef.current = null;
     if (roomBotGroupRef.current) {
-      if (roomBotGroupRef.current.parent) {
-        roomBotGroupRef.current.parent.remove(roomBotGroupRef.current);
-      }
-      roomBotGroupRef.current.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          originalMeshTransformsRef.current.delete(obj);
-          obj.geometry?.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material?.dispose();
-        }
-      });
+      roomBotGroupRef.current.visible = false;
       roomBotGroupRef.current = null;
     }
     if (roomBotWaterJetRef.current) {
-      if (roomBotWaterJetRef.current.group.parent) {
-        roomBotWaterJetRef.current.group.parent.remove(roomBotWaterJetRef.current.group);
-      }
-      roomBotWaterJetRef.current.group.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry?.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material?.dispose();
-        }
-      });
-      roomBotWaterJetRef.current.coreTex.dispose();
-      roomBotWaterJetRef.current.outerTex.dispose();
-      roomBotWaterJetRef.current.mistTex.dispose();
-      roomBotWaterJetRef.current.splashTex.dispose();
+      roomBotWaterJetRef.current.group.visible = false;
       roomBotWaterJetRef.current = null;
     }
     roomBotRotorRigRef.current = null;
@@ -1596,6 +1693,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     minotaurWalkBlendRef.current = 0;
     minotaurIsMovingRef.current = false;
     minotaurIsSprintingRef.current = false;
+    if (roomUnitKindRef.current === 'ball-bot' && racingRoomCtrlRef.current) {
+      racingRoomCtrlRef.current.teleportToStaging(roomBotPosRef.current, ballRoomVelRef.current);
+      lastRaceHudRef.current.onTrack = false;
+      lastRaceHudRef.current.onTeleporter = false;
+      setRaceOnTrackUi(false);
+      setBallOnTeleporterUi(false);
+    }
     ballSpinPivotRef.current = null;
     ballQuadrupedRigRef.current = null;
     ballIsGroundedRef.current = true;
@@ -1603,6 +1707,65 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     ballBoostDashQueuedRef.current = false;
     ballJumpQueuedRef.current = false;
     waterSprayActiveRef.current = false;
+  }, []);
+
+  // Full GPU disposal of every cached room bot rig (called only on model reload / unmount)
+  const disposeAllCachedRoomBots = useCallback(() => {
+    const cache = roomBotCacheRef.current;
+    (Object.keys(cache) as RoomUnitId[]).forEach((key) => {
+      const entry = cache[key];
+      if (!entry) return;
+      entry.ballRefs?.quadrupedRig?.dispose();
+      if (entry.group.parent) {
+        entry.group.parent.remove(entry.group);
+      }
+      entry.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          originalMeshTransformsRef.current.delete(obj);
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
+      if (entry.waterJetRig) {
+        if (entry.waterJetRig.group.parent) {
+          entry.waterJetRig.group.parent.remove(entry.waterJetRig.group);
+        }
+        entry.waterJetRig.group.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.geometry?.dispose();
+            if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+            else obj.material?.dispose();
+          }
+        });
+        entry.waterJetRig.coreTex.dispose();
+        entry.waterJetRig.outerTex.dispose();
+        entry.waterJetRig.mistTex.dispose();
+        entry.waterJetRig.splashTex.dispose();
+      }
+      delete cache[key];
+    });
+    disposeRoomBot();
+  }, [disposeRoomBot]);
+
+  // Asynchronously pre-compile shaders for a detached room/bot object using the active scene's lighting
+  const warmDetachedObjectShaders = useCallback(async (obj: THREE.Object3D): Promise<void> => {
+    const renderer = rendererRef.current;
+    const camera = cameraRef.current;
+    const scene = sceneRef.current;
+    if (!renderer || !camera || !scene || isSoftwareGlRef.current) return;
+    try {
+      const prevVisible = obj.visible;
+      obj.visible = true;
+      if (typeof renderer.compileAsync === 'function') {
+        await renderer.compileAsync(obj, camera, scene);
+      } else {
+        renderer.compile(obj, camera, scene);
+      }
+      obj.visible = prevVisible;
+    } catch {
+      // Ignore WebGL driver edge cases during background pre-warm
+    }
   }, []);
 
   const exitBotControlMode = useCallback(() => {
@@ -1775,7 +1938,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     []
   );
 
-  const createPreparedWateringBotInstance = useCallback((template: THREE.Group, name: string): THREE.Group => {
+  const createPreparedWateringBotInstance = useCallback(
+    (template: THREE.Group, name: string, includeAccentLight: boolean = true): THREE.Group => {
     const instance = new THREE.Group();
     instance.name = name;
 
@@ -1858,65 +2022,27 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     // Scale down from raw 20.59m wingspan to ~5.35m x 1.12m x 2.27m so it fits within pulli yoke & clears tubes/walls
     instance.scale.setScalar(0.26);
 
-    const tuneMaterial = (origMat: THREE.Material): THREE.Material => {
-      const m = origMat.clone();
-      const matName = (m.name || '').toLowerCase();
-      m.side = THREE.DoubleSide;
-
-      if (matName.includes('glass') || ('transmission' in m && (m as THREE.MeshPhysicalMaterial).transmission > 0)) {
-        const phys = m as THREE.MeshPhysicalMaterial;
-        if ('transmission' in phys) phys.transmission = 0;
-        phys.transparent = true;
-        phys.opacity = 0.45;
-        phys.depthWrite = false;
-        phys.color.setHex(0x7dd3fc);
-        phys.roughness = 0.08;
-        phys.metalness = 0.12;
-        phys.emissive = new THREE.Color(0x0284c7);
-        phys.emissiveIntensity = 0.22;
-        phys.envMapIntensity = 1.8;
-      } else if (matName.includes('eye')) {
-        if (m instanceof THREE.MeshStandardMaterial) {
-          m.color.setHex(0x050810);
-          m.metalness = 0.2;
-          m.roughness = 0.12;
-          m.envMapIntensity = 1.5;
-        }
-      } else if (m instanceof THREE.MeshStandardMaterial) {
-        m.color.setHex(0x9fb0c4);
-        m.metalness = Math.max(m.metalness ?? 0, 0.5);
-        m.roughness = 0.32;
-        m.envMapIntensity = 1.8;
-      }
-      return m;
-    };
-
     // Split side duct nacelles & circular propeller blades into uniform-scale directional pivots
     const rotorRig = rigWateringBotRotors(instance);
     if (rotorRig) {
       instance.userData.rotorRig = rotorRig;
     }
 
-    instance.traverse((obj) => {
-      if (obj instanceof THREE.Mesh && obj.visible) {
-        obj.castShadow = true;
-        obj.receiveShadow = true;
-        if (obj.material) {
-          obj.material = Array.isArray(obj.material)
-            ? obj.material.map(tuneMaterial)
-            : tuneMaterial(obj.material);
-        }
-        originalMeshTransformsRef.current.set(obj, {
-          pos: obj.position.clone(),
-          origMat: obj.material,
-        });
-      }
+    // Apply procedural Cyberpunk Hydro-Bot PBR texture suite (hull livery, AQUA-01 decals,
+    // calibrated H2O glass tank, glowing OLED eyes, hazard-striped ducts & carbon rotor blades)
+    applyWateringBotTextures(instance, (mesh, mat) => {
+      originalMeshTransformsRef.current.set(mesh, {
+        pos: mesh.position.clone(),
+        origMat: mat,
+      });
     });
 
-    // Subtle internal cyan accent light so glass tank and hull read clearly
-    const botLight = new THREE.PointLight(0x38bdf8, 1.3, 10);
-    botLight.position.set(0, -0.35, 0);
-    instance.add(botLight);
+    // Subtle internal cyan accent light on rail-docked showcase unit (omitted on room unit to avoid light-count shader churn)
+    if (includeAccentLight) {
+      const botLight = new THREE.PointLight(0x38bdf8, 1.3, 10);
+      botLight.position.set(0, -0.35, 0);
+      instance.add(botLight);
+    }
 
     // Measure centered clamp offset in the docked orientation (-Math.PI / 2 -> front +Z points -X toward the desk)
     instance.position.set(0, 0, 0);
@@ -2044,39 +2170,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     wateringBotLoadingRef.current = true;
     notifyWateringBotState();
 
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/gltf/');
-    const botLoader = new GLTFLoader();
-    botLoader.setMeshoptDecoder(MeshoptDecoder);
-    botLoader.setDRACOLoader(draco);
-
-    const urls = [
-      `/models/watering%20bot.glb?v=${Date.now()}`,
-      `/watering%20bot.glb?v=${Date.now()}`,
-    ];
-    let idx = 0;
-    const tryLoadBot = () => {
-      if (idx >= urls.length) {
+    loadGlbCached([`/models/watering%20bot.glb`, `/watering%20bot.glb`])
+      .then(({ gltf }) => {
+        wateringBotCacheRef.current = gltf.scene;
+        sound.playDoorServo(true);
+        spawnOrMoveWateringBot(gltf.scene, chosenPulli, true);
+      })
+      .catch(() => {
         wateringBotLoadingRef.current = false;
         wateringBotActiveRef.current = false;
-        draco.dispose();
         notifyWateringBotState();
-        return;
-      }
-      const url = urls[idx++];
-      botLoader.load(
-        url,
-        (gltf) => {
-          draco.dispose();
-          wateringBotCacheRef.current = gltf.scene;
-          sound.playDoorServo(true);
-          spawnOrMoveWateringBot(gltf.scene, chosenPulli, true);
-        },
-        undefined,
-        () => tryLoadBot()
-      );
-    };
-    tryLoadBot();
+      });
   }, [findSingleTargetPulli, notifyWateringBotState, spawnOrMoveWateringBot]);
 
   const dismissWateringBot = useCallback(() => {
@@ -2140,7 +2244,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     );
   }, []);
 
-  const createPreparedBallBotInstance = useCallback((template: THREE.Group, name: string): THREE.Group => {
+  const createPreparedBallBotInstance = useCallback(
+    (template: THREE.Group, name: string, includeAccentLight: boolean = true): THREE.Group => {
     const wrapper = new THREE.Group();
     wrapper.name = name;
 
@@ -2190,9 +2295,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       cloned.position.sub(localCenter);
     }
 
-    const accentLight = new THREE.PointLight(0x38bdf8, 1.35, 9);
-    accentLight.position.set(0, -0.25, 0);
-    wrapper.add(accentLight);
+    if (includeAccentLight) {
+      const accentLight = new THREE.PointLight(0x38bdf8, 1.35, 9);
+      accentLight.position.set(0, -0.25, 0);
+      wrapper.add(accentLight);
+    }
 
     // Measure clamp offset below pulli-2 bottom yoke in desk-facing orientation (-Math.PI / 2)
     wrapper.position.set(0, 0, 0);
@@ -2294,34 +2401,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     ballBotLoadingRef.current = true;
     notifyBallBotState();
 
-    const botLoader = new GLTFLoader();
-    botLoader.setMeshoptDecoder(MeshoptDecoder);
-
-    const urls = [
-      `/models/ball%20bot.glb`,
-      `/ball%20bot.glb`,
-    ];
-    let idx = 0;
-    const tryLoad = () => {
-      if (idx >= urls.length) {
+    loadGlbCached([`/models/ball%20bot.glb`, `/ball%20bot.glb`])
+      .then(({ gltf }) => {
+        ballBotCacheRef.current = gltf.scene;
+        sound.playDoorServo(true);
+        spawnOrMoveBallBot(gltf.scene, false);
+      })
+      .catch(() => {
         ballBotLoadingRef.current = false;
         ballBotActiveRef.current = false;
         notifyBallBotState();
-        return;
-      }
-      const url = urls[idx++];
-      botLoader.load(
-        url,
-        (gltf) => {
-          ballBotCacheRef.current = gltf.scene;
-          sound.playDoorServo(true);
-          spawnOrMoveBallBot(gltf.scene, false);
-        },
-        undefined,
-        () => tryLoad()
-      );
-    };
-    tryLoad();
+      });
   }, [findSingleTargetPulli, notifyBallBotState, notifyDeskSelectionState, spawnOrMoveBallBot]);
 
   const dismissBallBot = useCallback(() => {
@@ -2336,7 +2426,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     notifyDeskSelectionState();
   }, [notifyBallBotState, notifyDeskSelectionState]);
 
-  const createPreparedMinotaurInstance = useCallback((template: THREE.Group, name: string): THREE.Group => {
+  const createPreparedMinotaurInstance = useCallback(
+    (template: THREE.Group, name: string, includeAccentLight: boolean = true): THREE.Group => {
     const wrapper = new THREE.Group();
     wrapper.name = name;
 
@@ -2452,10 +2543,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     // Stand directly on lab-tube.3 interior floor pedestal (world Y = 0.72, tube3 origin Y = 3.886 -> offset = -3.166)
     minotaurTubeOffsetRef.current.set(0, 0.72 - 3.886, 0);
 
-    // Subtle interior bio-containment glow at chest height so creature details pop cleanly through cryo glass
-    const bioLight = new THREE.PointLight(0xa3e635, 2.2, 8);
-    bioLight.position.set(-0.6, 2.4, 0);
-    wrapper.add(bioLight);
+    // Subtle interior bio-containment glow on lab-tube display unit (omitted on room unit to keep NUM_POINT_LIGHTS constant)
+    if (includeAccentLight) {
+      const bioLight = new THREE.PointLight(0xa3e635, 2.2, 8);
+      bioLight.position.set(-0.6, 2.4, 0);
+      wrapper.add(bioLight);
+    }
 
     wrapper.rotation.set(0, -Math.PI / 2, 0);
     return wrapper;
@@ -2538,34 +2631,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     minotaurLoadingRef.current = true;
     notifyMinotaurState();
 
-    const minoLoader = new GLTFLoader();
-    minoLoader.setMeshoptDecoder(MeshoptDecoder);
-
-    const urls = [
-      `/models/minotaur.glb`,
-      `/minotaur.glb`,
-    ];
-    let idx = 0;
-    const tryLoad = () => {
-      if (idx >= urls.length) {
+    loadGlbCached([`/models/minotaur.glb`, `/minotaur.glb`])
+      .then(({ gltf }) => {
+        minotaurCacheRef.current = gltf.scene;
+        sound.playEnergySurge();
+        spawnOrMoveMinotaur(gltf.scene, false);
+      })
+      .catch(() => {
         minotaurLoadingRef.current = false;
         minotaurActiveRef.current = false;
         notifyMinotaurState();
-        return;
-      }
-      const url = urls[idx++];
-      minoLoader.load(
-        url,
-        (gltf) => {
-          minotaurCacheRef.current = gltf.scene;
-          sound.playEnergySurge();
-          spawnOrMoveMinotaur(gltf.scene, false);
-        },
-        undefined,
-        () => tryLoad()
-      );
-    };
-    tryLoad();
+      });
   }, [findTargetTube3, notifyDeskSelectionState, notifyMinotaurState, spawnOrMoveMinotaur]);
 
   const dismissMinotaur = useCallback(() => {
@@ -2726,39 +2802,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     guardianSpireLoadingRef.current = true;
     notifyGuardianSpireState();
 
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/gltf/');
-    const spireLoader = new GLTFLoader();
-    spireLoader.setMeshoptDecoder(MeshoptDecoder);
-    spireLoader.setDRACOLoader(draco);
-
-    const urls = [
-      `/models/guardian_spire.glb?v=${Date.now()}`,
-      `/guardian_spire.glb?v=${Date.now()}`,
-    ];
-    let idx = 0;
-    const tryLoad = () => {
-      if (idx >= urls.length) {
+    loadGlbCached([`/models/guardian_spire.glb`, `/guardian_spire.glb`])
+      .then(({ gltf }) => {
+        guardianSpireCacheRef.current = gltf.scene;
+        sound.playEnergySurge();
+        spawnOrMoveGuardianSpire(gltf.scene, false);
+      })
+      .catch(() => {
         guardianSpireLoadingRef.current = false;
         guardianSpireActiveRef.current = false;
-        draco.dispose();
         notifyGuardianSpireState();
-        return;
-      }
-      const url = urls[idx++];
-      spireLoader.load(
-        url,
-        (gltf) => {
-          draco.dispose();
-          guardianSpireCacheRef.current = gltf.scene;
-          sound.playEnergySurge();
-          spawnOrMoveGuardianSpire(gltf.scene, false);
-        },
-        undefined,
-        () => tryLoad()
-      );
-    };
-    tryLoad();
+      });
   }, [findTargetTube4, notifyDeskSelectionState, notifyGuardianSpireState, spawnOrMoveGuardianSpire]);
 
   const dismissGuardianSpire = useCallback(() => {
@@ -2774,7 +2828,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   }, [notifyDeskSelectionState, notifyGuardianSpireState]);
 
   const createPreparedTrashManInstance = useCallback(
-    (template: THREE.Group, name: string): THREE.Group => {
+    (template: THREE.Group, name: string, includeAccentLight: boolean = true): THREE.Group => {
       const wrapper = new THREE.Group();
       wrapper.name = name;
 
@@ -2826,9 +2880,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         cloned.position.sub(localCenter);
       }
 
-      const accentLight = new THREE.PointLight(0xfacc15, 1.45, 8);
-      accentLight.position.set(-0.35, -0.25, 0);
-      wrapper.add(accentLight);
+      if (includeAccentLight) {
+        const accentLight = new THREE.PointLight(0xfacc15, 1.45, 8);
+        accentLight.position.set(-0.35, -0.25, 0);
+        wrapper.add(accentLight);
+      }
 
       // Measure clamp offset below pulli-3 bottom yoke in desk-facing orientation (-Math.PI / 2)
       wrapper.position.set(0, 0, 0);
@@ -2932,39 +2988,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     trashManLoadingRef.current = true;
     notifyTrashManState();
 
-    const draco = new DRACOLoader();
-    draco.setDecoderPath('/draco/gltf/');
-    const trashLoader = new GLTFLoader();
-    trashLoader.setMeshoptDecoder(MeshoptDecoder);
-    trashLoader.setDRACOLoader(draco);
-
-    const urls = [
-      `/models/trash%20man.glb?v=${Date.now()}`,
-      `/trash%20man.glb?v=${Date.now()}`,
-    ];
-    let idx = 0;
-    const tryLoad = () => {
-      if (idx >= urls.length) {
+    loadGlbCached([`/models/trash%20man.glb`, `/trash%20man.glb`])
+      .then(({ gltf }) => {
+        trashManCacheRef.current = gltf.scene;
+        sound.playDoorServo(true);
+        spawnOrMoveTrashMan(gltf.scene, false);
+      })
+      .catch(() => {
         trashManLoadingRef.current = false;
         trashManActiveRef.current = false;
-        draco.dispose();
         notifyTrashManState();
-        return;
-      }
-      const url = urls[idx++];
-      trashLoader.load(
-        url,
-        (gltf) => {
-          draco.dispose();
-          trashManCacheRef.current = gltf.scene;
-          sound.playDoorServo(true);
-          spawnOrMoveTrashMan(gltf.scene, false);
-        },
-        undefined,
-        () => tryLoad()
-      );
-    };
-    tryLoad();
+      });
   }, [findSingleTargetPulli, notifyDeskSelectionState, notifyTrashManState, spawnOrMoveTrashMan]);
 
   const dismissTrashMan = useCallback(() => {
@@ -3100,36 +3134,15 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     whiteBoardLoadingRef.current = true;
     notifyWhiteBoardState();
 
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath('/draco/gltf/');
-    const loader = new GLTFLoader();
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    loader.setDRACOLoader(dracoLoader);
-
-    const urls = [
-      `/models/white%20board.glb?v=${Date.now()}`,
-      `/white%20board.glb?v=${Date.now()}`,
-    ];
-    let idx = 0;
-    const tryLoad = () => {
-      if (idx >= urls.length) {
+    loadGlbCached([`/models/white%20board.glb`, `/white%20board.glb`])
+      .then(({ gltf }) => {
+        whiteBoardCacheRef.current = gltf.scene;
+        spawnOrActivateWhiteBoard(gltf.scene, true);
+      })
+      .catch(() => {
         whiteBoardLoadingRef.current = false;
         notifyWhiteBoardState();
-        dracoLoader.dispose();
-        return;
-      }
-      loader.load(
-        urls[idx++],
-        (gltf) => {
-          whiteBoardCacheRef.current = gltf.scene;
-          spawnOrActivateWhiteBoard(gltf.scene, true);
-          dracoLoader.dispose();
-        },
-        undefined,
-        () => tryLoad()
-      );
-    };
-    tryLoad();
+      });
   }, [notifyWhiteBoardState, spawnOrActivateWhiteBoard]);
 
   const dismissWhiteBoard = useCallback(() => {
@@ -3166,21 +3179,37 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (!root) return;
 
       disposeRoomBot();
-      const roomInstance = createPreparedWateringBotInstance(template, 'watering_bot_room_active');
-      roomInstance.rotation.order = 'YXZ';
+      const cached = roomBotCacheRef.current['watering-bot'];
+      let roomInstance: THREE.Group;
+      let jetRig: WaterJetRig;
+
+      if (cached && cached.group.parent === root && cached.waterJetRig) {
+        roomInstance = cached.group;
+        jetRig = cached.waterJetRig;
+      } else {
+        roomInstance = createPreparedWateringBotInstance(template, 'watering_bot_room_active', false);
+        roomInstance.rotation.order = 'YXZ';
+        jetRig = createWaterJetRig();
+        jetRig.group.scale.setScalar(0.26);
+        root.add(jetRig.group);
+        root.add(roomInstance);
+        roomBotCacheRef.current['watering-bot'] = {
+          group: roomInstance,
+          waterJetRig: jetRig,
+          rotorRig: (roomInstance.userData.rotorRig as WateringBotRotorRig | null) ?? null,
+        };
+      }
+
       roomBotPosRef.current.copy(wateringBotHomePosRef.current);
       roomBotYawRef.current = Math.PI; // Facing -Z toward the target dummies in water-bot-range
       roomBotPitchRef.current = 0;
 
       roomInstance.position.copy(roomBotPosRef.current);
       roomInstance.rotation.set(0, roomBotYawRef.current, 0);
+      roomInstance.visible = true;
+      jetRig.group.visible = false;
 
-      const jetRig = createWaterJetRig();
-      jetRig.group.scale.setScalar(0.26);
-      root.add(jetRig.group);
       roomBotWaterJetRef.current = jetRig;
-
-      root.add(roomInstance);
       roomBotGroupRef.current = roomInstance;
       roomBotRotorRigRef.current =
         (roomInstance.userData.rotorRig as WateringBotRotorRig | null) ?? null;
@@ -3203,11 +3232,51 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (!root) return;
 
       disposeRoomBot();
+      const cached = roomBotCacheRef.current['minotaur'];
+      if (cached && cached.group.parent === root && cached.minotaurRefs) {
+        const mRefs = cached.minotaurRefs;
+        minotaurInnerRef.current = mRefs.inner;
+        minotaurInnerRestYRef.current = mRefs.innerRestY;
+        minotaurInnerRef.current.position.y = mRefs.innerRestY;
+        minotaurLeftArmPivotRef.current = mRefs.leftArmPivot;
+        minotaurRightArmPivotRef.current = mRefs.rightArmPivot;
+        minotaurLeftArmRestPosRef.current.copy(mRefs.leftArmRestPos);
+        minotaurRightArmRestPosRef.current.copy(mRefs.rightArmRestPos);
+        minotaurLeftLegPivotRef.current = mRefs.leftLegPivot;
+        minotaurRightLegPivotRef.current = mRefs.rightLegPivot;
+        minotaurLeftLegRestPosRef.current.copy(mRefs.leftLegRestPos);
+        minotaurRightLegRestPosRef.current.copy(mRefs.rightLegRestPos);
+        minotaurLegSpanLocalRef.current = mRefs.legSpanLocal;
+        minotaurWalkBlendRef.current = 0;
+        minotaurWalkCycleRef.current = 0;
+        minotaurSurgeTimerRef.current = 0;
+        minotaurSurgeIsDashRef.current = false;
+
+        const ctrl = trainingRoomCtrlRef.current;
+        const floorY = ctrl?.floorY ?? 0.301;
+        const spawn = ctrl ? ctrl.spawnPos.clone() : new THREE.Vector3(9.89, floorY, -20.76);
+        spawn.y = floorY;
+        roomBotPosRef.current.copy(spawn);
+        roomBotYawRef.current = Math.PI;
+        roomBotPitchRef.current = -0.05;
+        roomUnitVelYRef.current = 0;
+
+        cached.group.position.copy(roomBotPosRef.current);
+        cached.group.rotation.set(0, roomBotYawRef.current, 0);
+        cached.group.visible = true;
+        roomBotGroupRef.current = cached.group;
+        roomUnitKindRef.current = 'minotaur';
+        roomBotSpawnedRef.current = true;
+        syncRoomAndDroneVisibility();
+        notifyPilotState();
+        return;
+      }
+
       const roomRig = new THREE.Group();
       roomRig.name = 'minotaur_room_active';
       roomRig.rotation.order = 'YXZ';
 
-      const minotaurInner = createPreparedMinotaurInstance(template, 'minotaur_room_mesh');
+      const minotaurInner = createPreparedMinotaurInstance(template, 'minotaur_room_mesh', false);
       // Orient model so its front faces +Z in local rig space (then rig yaw=Math.PI faces -Z into the room)
       minotaurInner.rotation.set(0, 0, 0);
       // Imposing room scale for Minotaur inside training room (feet remain strictly planted on floorY)
@@ -3463,6 +3532,22 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       roomRig.rotation.set(0, roomBotYawRef.current, 0);
 
       root.add(roomRig);
+      roomBotCacheRef.current['minotaur'] = {
+        group: roomRig,
+        minotaurRefs: {
+          inner: minotaurInner,
+          innerRestY: minotaurInnerRestYRef.current,
+          leftArmPivot: minotaurLeftArmPivotRef.current,
+          rightArmPivot: minotaurRightArmPivotRef.current,
+          leftArmRestPos: minotaurLeftArmRestPosRef.current.clone(),
+          rightArmRestPos: minotaurRightArmRestPosRef.current.clone(),
+          leftLegPivot: minotaurLeftLegPivotRef.current,
+          rightLegPivot: minotaurRightLegPivotRef.current,
+          leftLegRestPos: minotaurLeftLegRestPosRef.current.clone(),
+          rightLegRestPos: minotaurRightLegRestPosRef.current.clone(),
+          legSpanLocal: minotaurLegSpanLocalRef.current,
+        },
+      };
       roomBotGroupRef.current = roomRig;
       roomUnitKindRef.current = 'minotaur';
       roomBotSpawnedRef.current = true;
@@ -3478,11 +3563,53 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (!root) return;
 
       disposeRoomBot();
+      const cached = roomBotCacheRef.current['trash-man'];
+      if (cached && cached.group.parent === root && cached.trashRefs) {
+        const tRefs = cached.trashRefs;
+        roomUnitSawNodesRef.current = tRefs.saws;
+        roomUnitFaceNodeRef.current = tRefs.faceNode;
+        roomUnitFaceRestRotXRef.current = tRefs.faceRestRotX;
+        roomUnitMouthNodeRef.current = tRefs.mouthNode;
+        roomUnitMouthRestRotXRef.current = tRefs.mouthRestRotX;
+        trashInnerRef.current = tRefs.inner;
+        trashInnerRestYRef.current = tRefs.innerRestY;
+        trashLeftHipRef.current = tRefs.lHip;
+        trashRightHipRef.current = tRefs.rHip;
+        trashLeftKneeRef.current = tRefs.lKnee;
+        trashRightKneeRef.current = tRefs.rKnee;
+        trashLeftFootRef.current = tRefs.lFoot;
+        trashRightFootRef.current = tRefs.rFoot;
+        trashLegRestRotXRef.current = { ...tRefs.legRestRotX };
+        trashWalkCycleRef.current = 0;
+        trashWalkBlendRef.current = 0;
+        trashIsMovingRef.current = false;
+        trashIsSprintingRef.current = false;
+
+        const ctrl = trashCollectionCtrlRef.current;
+        const floorY = ctrl?.floorY ?? 0.134;
+        const spawn = ctrl ? ctrl.spawnPos.clone() : new THREE.Vector3(10.0, floorY, -21.0);
+        spawn.y = floorY;
+        roomBotPosRef.current.copy(spawn);
+        roomBotYawRef.current = Math.PI;
+        roomBotPitchRef.current = -0.05;
+        roomUnitVelYRef.current = 0;
+
+        cached.group.position.copy(roomBotPosRef.current);
+        cached.group.rotation.set(0, roomBotYawRef.current, 0);
+        cached.group.visible = true;
+        roomBotGroupRef.current = cached.group;
+        roomUnitKindRef.current = 'trash-man';
+        roomBotSpawnedRef.current = true;
+        syncRoomAndDroneVisibility();
+        notifyPilotState();
+        return;
+      }
+
       const roomRig = new THREE.Group();
       roomRig.name = 'trash_man_room_active';
       roomRig.rotation.order = 'YXZ';
 
-      const trashInner = createPreparedTrashManInstance(template, 'trash_man_room_mesh');
+      const trashInner = createPreparedTrashManInstance(template, 'trash_man_room_mesh', false);
       // Orient model so its front face/mouth faces +Z in local rig space (then rig yaw=Math.PI faces -Z into the room)
       trashInner.rotation.set(0, 0, 0);
       // Imposing room scale for Trash-Man inside trash collection (feet remain strictly planted on floorY)
@@ -3569,6 +3696,25 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       roomRig.rotation.set(0, roomBotYawRef.current, 0);
 
       root.add(roomRig);
+      roomBotCacheRef.current['trash-man'] = {
+        group: roomRig,
+        trashRefs: {
+          saws,
+          faceNode,
+          faceRestRotX: roomUnitFaceRestRotXRef.current,
+          mouthNode,
+          mouthRestRotX: roomUnitMouthRestRotXRef.current,
+          inner: trashInner,
+          innerRestY: trashInnerRestYRef.current,
+          lHip: lHipNode,
+          rHip: rHipNode,
+          lKnee: lKneeNode,
+          rKnee: rKneeNode,
+          lFoot: lFootNode,
+          rFoot: rFootNode,
+          legRestRotX: { ...trashLegRestRotXRef.current },
+        },
+      };
       roomBotGroupRef.current = roomRig;
       roomUnitKindRef.current = 'trash-man';
       roomBotSpawnedRef.current = true;
@@ -3578,9 +3724,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     [createPreparedTrashManInstance, disposeRoomBot, notifyPilotState, syncRoomAndDroneVisibility]
   );
 
-  // On-demand loader for trash collection.glb with callback queueing (avoids startup load & texture build)
+  // On-demand / background pre-warm loader for trash collection.glb with callback queueing
   const ensureTrashCollectionRoomLoaded = useCallback(
-    (onReady?: () => void) => {
+    (onReady?: () => void, silent = false) => {
       if (trashCollectionCtrlRef.current && roomRegistryRef.current.has('trash-collection')) {
         onReady?.();
         return;
@@ -3594,9 +3740,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (!root) return;
 
       trashRoomLoadingRef.current = true;
-      const trashRoomLoader = new GLTFLoader();
-      trashRoomLoader.setMeshoptDecoder(MeshoptDecoder);
-
       const urls = [`/models/trash%20collection.glb`, `/trash%20collection.glb`];
 
       const flushCallbacks = () => {
@@ -3606,15 +3749,29 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       };
 
-      const mountTrashScene = (trashScene: THREE.Group) => {
-        trashRoomLoadingRef.current = false;
+      const mountTrashScene = async (trashScene: THREE.Group) => {
         const activeRoot = loadedModelGroupRef.current;
         if (!activeRoot) {
+          trashRoomLoadingRef.current = false;
           trashRoomReadyCallbacksRef.current.length = 0;
           return;
         }
-        activeRoot.add(trashScene);
         const ctrl = prepareTrashCollectionRoom(trashScene, roomSpawnerWorldPosRef.current, activeRoot);
+        trashScene.updateMatrixWorld(true);
+
+        // Pre-compile shaders while detached from scene if user hasn't opened the room yet (zero frame stutter)
+        if (activeRoomIdRef.current !== 'trash-collection') {
+          await warmDetachedObjectShaders(trashScene);
+          if (loadedModelGroupRef.current !== activeRoot) {
+            ctrl.dispose();
+            trashRoomLoadingRef.current = false;
+            trashRoomReadyCallbacksRef.current.length = 0;
+            return;
+          }
+        }
+
+        trashRoomLoadingRef.current = false;
+        activeRoot.add(trashScene);
         trashCollectionCtrlRef.current?.dispose();
         trashCollectionCtrlRef.current = ctrl;
         trashScene.updateMatrixWorld(true);
@@ -3652,27 +3809,22 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         flushCallbacks();
       };
 
-      const tryLoad = (idx: number) => {
-        if (idx >= urls.length) {
+      loadGlbCached(urls)
+        .then(({ gltf }) => {
+          void mountTrashScene(gltf.scene);
+        })
+        .catch(() => {
           trashRoomLoadingRef.current = false;
           trashRoomReadyCallbacksRef.current.length = 0;
-          onObjectSelectedRef.current?.(
-            'Error al cargar Trash Collection',
-            'No se pudo cargar trash collection.glb. Verifica que el archivo esté disponible.'
-          );
-          return;
-        }
-        trashRoomLoader.load(
-          urls[idx],
-          (gltf) => mountTrashScene(gltf.scene),
-          undefined,
-          () => tryLoad(idx + 1)
-        );
-      };
-
-      tryLoad(0);
+          if (!silent) {
+            onObjectSelectedRef.current?.(
+              'Error al cargar Trash Collection',
+              'No se pudo cargar trash collection.glb. Verifica que el archivo esté disponible.'
+            );
+          }
+        });
     },
-    [notifyPilotState, syncRoomAndDroneVisibility]
+    [notifyPilotState, syncRoomAndDroneVisibility, warmDetachedObjectShaders]
   );
 
   // Preload / on-demand loader for racing room.glb with callback queueing & zero Draco worker overhead
@@ -3695,9 +3847,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       racingRoomLoadingRef.current = true;
       if (!silent) setRacingRoomLoadingUi(true);
 
-      const raceLoader = new GLTFLoader();
-      raceLoader.setMeshoptDecoder(MeshoptDecoder);
-
       const urls = [
         `/models/racing%20room2.glb`,
         `/racing%20room2.glb`,
@@ -3710,11 +3859,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       };
 
-      const mountRacingScene = (racingScene: THREE.Group) => {
-        racingRoomLoadingRef.current = false;
-        setRacingRoomLoadingUi(false);
-
-        if (!loadedModelGroupRef.current) {
+      const mountRacingScene = async (racingScene: THREE.Group) => {
+        const activeRoot = loadedModelGroupRef.current;
+        if (!activeRoot) {
+          racingRoomLoadingRef.current = false;
+          setRacingRoomLoadingUi(false);
           racingRoomReadyCallbacksRef.current.length = 0;
           return;
         }
@@ -3724,17 +3873,35 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         racingScene.updateMatrixWorld(true);
 
         const ctrl = prepareRacingRoom(racingScene);
+
+        // Pre-compile racing room shaders asynchronously while detached if not currently selected
+        if (activeRoomIdRef.current !== 'racing-room') {
+          await warmDetachedObjectShaders(racingScene);
+          if (loadedModelGroupRef.current !== activeRoot) {
+            ctrl.dispose();
+            racingRoomLoadingRef.current = false;
+            setRacingRoomLoadingUi(false);
+            racingRoomReadyCallbacksRef.current.length = 0;
+            return;
+          }
+        }
+
+        racingRoomLoadingRef.current = false;
+        setRacingRoomLoadingUi(false);
         racingRoomCtrlRef.current?.dispose();
         racingRoomCtrlRef.current = ctrl;
 
-        loadedModelGroupRef.current.add(racingScene);
+        activeRoot.add(racingScene);
         roomRegistryRef.current.set('racing-room', racingScene);
         syncRoomAndDroneVisibility();
         flushCallbacks();
       };
 
-      const tryLoad = (idx: number) => {
-        if (idx >= urls.length) {
+      loadGlbCached(urls)
+        .then(({ gltf }) => {
+          void mountRacingScene(gltf.scene);
+        })
+        .catch(() => {
           racingRoomLoadingRef.current = false;
           setRacingRoomLoadingUi(false);
           racingRoomReadyCallbacksRef.current.length = 0;
@@ -3744,19 +3911,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               'No se pudo cargar racing room2.glb. Verifica que el archivo esté disponible.'
             );
           }
-          return;
-        }
-        raceLoader.load(
-          urls[idx],
-          (gltf) => mountRacingScene(gltf.scene),
-          undefined,
-          () => tryLoad(idx + 1)
-        );
-      };
-
-      tryLoad(0);
+        });
     },
-    [syncRoomAndDroneVisibility]
+    [syncRoomAndDroneVisibility, warmDetachedObjectShaders]
   );
 
   const generateRoomBallBotAtSpawn = useCallback(
@@ -3765,6 +3922,49 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (!root) return;
 
       disposeRoomBot();
+      const ctrl = racingRoomCtrlRef.current;
+      const cached = roomBotCacheRef.current['ball-bot'];
+
+      // Always return Ball Bot to its main staging bay in 4-legged quadruped form on spawn/re-select
+      const spawnYaw = ctrl
+        ? ctrl.teleportToStaging(roomBotPosRef.current, ballRoomVelRef.current)
+        : Math.PI;
+      if (!ctrl) {
+        roomBotPosRef.current.set(10.5, 0.91, -21.2);
+        ballRoomVelRef.current.set(0, 0, 0);
+      }
+      roomBotYawRef.current = spawnYaw;
+      roomBotPitchRef.current = -0.08;
+      ballIsGroundedRef.current = true;
+      ballBoostDashQueuedRef.current = false;
+      ballJumpQueuedRef.current = false;
+      lastRaceHudRef.current.onTrack = false;
+      lastRaceHudRef.current.onTeleporter = false;
+      setRaceOnTrackUi(false);
+      setBallOnTeleporterUi(false);
+
+      if (cached && cached.group.parent === root && cached.ballRefs) {
+        const { spinPivot, quadrupedRig } = cached.ballRefs;
+        if (quadrupedRig) {
+          quadrupedRig.root.visible = true;
+          quadrupedRig.setFacingYaw(roomBotYawRef.current);
+        }
+        spinPivot.visible = !quadrupedRig;
+        spinPivot.quaternion.identity();
+
+        cached.group.position.copy(roomBotPosRef.current);
+        cached.group.rotation.set(0, 0, 0);
+        cached.group.visible = true;
+
+        roomBotGroupRef.current = cached.group;
+        ballSpinPivotRef.current = spinPivot;
+        ballQuadrupedRigRef.current = quadrupedRig;
+        roomUnitKindRef.current = 'ball-bot';
+        roomBotSpawnedRef.current = true;
+        syncRoomAndDroneVisibility();
+        notifyPilotState();
+        return;
+      }
 
       const roomRig = new THREE.Group();
       roomRig.name = 'ball_bot_room_rig';
@@ -3772,67 +3972,86 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       const spinPivot = new THREE.Group();
       spinPivot.name = 'ball_bot_spin_pivot';
 
-      const ballInner = createPreparedBallBotInstance(template, 'ball_bot_room_mesh');
-      // Clone visible mesh geometries so disposeRoomBot never disposes the cached/pulli-2 sphere geometry
+      const ballInner = createPreparedBallBotInstance(template, 'ball_bot_room_mesh', false);
+      // Clone visible mesh geometries so disposal never disposes the cached/pulli-2 sphere geometry
+      let primarySphereMesh: THREE.Mesh | null = null;
       ballInner.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.visible && obj.geometry) {
           obj.geometry = obj.geometry.clone();
           obj.castShadow = false;
           obj.receiveShadow = true;
+          if (!primarySphereMesh) {
+            primarySphereMesh = obj;
+          }
         }
       });
-      const ctrl = racingRoomCtrlRef.current;
-      const onTrackInitial = Boolean(ctrl?.isOnTrack());
       const ballRadius = ctrl?.ballRadius ?? 1.05;
 
-      // Match racingRoom.ts ballRadius (1.05m) and align true visible sphere center to spinPivot origin
-      // IMPORTANT: measure ONLY visible meshes so hidden ball_bot/half_ball meshes never offset the rolling pivot!
-      ballInner.scale.setScalar(0.77);
+      // Match racingRoom.ts ballRadius (1.05m) using the true spherical shell radius (ignoring
+      // the twin symmetric side hub caps along the rotated local-Y axis) and center the exact
+      // mathematical sphere center on spinPivot (0, 0, 0) for zero rolling wobble.
+      ballInner.scale.setScalar(1);
       ballInner.position.set(0, 0, 0);
       ballInner.rotation.set(0, 0, 0);
-      ballInner.updateMatrixWorld(true);
-      const visibleSphereBox = new THREE.Box3();
+      spinPivot.add(ballInner);
+      spinPivot.updateMatrixWorld(true);
+
+      const unscaledSphereBox = new THREE.Box3();
       ballInner.traverse((obj) => {
         if (obj instanceof THREE.Mesh && obj.visible) {
-          visibleSphereBox.expandByObject(obj);
+          unscaledSphereBox.expandByObject(obj);
         }
       });
-      if (!visibleSphereBox.isEmpty()) {
-        const visCenter = new THREE.Vector3();
-        visibleSphereBox.getCenter(visCenter);
-        const horizRadius = Math.max(
-          (visibleSphereBox.max.x - visibleSphereBox.min.x) * 0.5,
-          (visibleSphereBox.max.z - visibleSphereBox.min.z) * 0.5
-        );
-        // True geometric center of the rolling sphere (ignoring the top docking collar height)
-        const sphereCenterY = visibleSphereBox.min.y + horizRadius;
-        ballInner.position.set(-visCenter.x, -sphereCenterY, -visCenter.z);
+      if (!unscaledSphereBox.isEmpty()) {
+        const boxSize = new THREE.Vector3();
+        unscaledSphereBox.getSize(boxSize);
+        const trueSphereRadius = Math.min(boxSize.x, boxSize.y, boxSize.z) * 0.5;
+        if (trueSphereRadius > 0.001) {
+          ballInner.scale.setScalar(ballRadius / trueSphereRadius);
+        }
+        spinPivot.updateMatrixWorld(true);
+
+        if (primarySphereMesh && /^ball/i.test((primarySphereMesh as THREE.Mesh).name)) {
+          // Exact outer-shell sphere center in ball.005 local space is (0, 0.1024, 0)
+          const exactCenterWorld = new THREE.Vector3(0, 0.1024, 0).applyMatrix4(
+            (primarySphereMesh as THREE.Mesh).matrixWorld
+          );
+          const exactCenterInPivot = spinPivot.worldToLocal(exactCenterWorld.clone());
+          ballInner.position.sub(exactCenterInPivot);
+        } else {
+          const scaledBox = new THREE.Box3();
+          ballInner.traverse((obj) => {
+            if (obj instanceof THREE.Mesh && obj.visible) {
+              scaledBox.expandByObject(obj);
+            }
+          });
+          if (!scaledBox.isEmpty()) {
+            const visCenter = new THREE.Vector3();
+            scaledBox.getCenter(visCenter);
+            ballInner.position.sub(spinPivot.worldToLocal(visCenter.clone()));
+          }
+        }
       }
-      spinPivot.add(ballInner);
       roomRig.add(spinPivot);
 
-      // Build articulated quadruped rig (shown inside Racing Room bay; switches to sphere on Racecourse)
+      // Build articulated quadruped rig (shown inside Racing Room bay; switches to sphere ONLY on Racecourse)
       const quadrupedRig = buildBallBotQuadrupedRig(template, -ballRadius);
       if (quadrupedRig) {
-        quadrupedRig.root.visible = !onTrackInitial;
+        quadrupedRig.root.visible = true;
+        quadrupedRig.setFacingYaw(roomBotYawRef.current);
         roomRig.add(quadrupedRig.root);
       }
-      spinPivot.visible = onTrackInitial || !quadrupedRig;
-
-      const spawn = ctrl ? ctrl.stagingSpawnPos.clone() : new THREE.Vector3(10.5, 0.91, -21.2);
-      roomBotPosRef.current.copy(spawn);
-      roomBotYawRef.current = Math.PI;
-      roomBotPitchRef.current = -0.08;
-      ballRoomVelRef.current.set(0, 0, 0);
-      ballIsGroundedRef.current = true;
-      ballBoostDashQueuedRef.current = false;
-      ballJumpQueuedRef.current = false;
-      quadrupedRig?.setFacingYaw(roomBotYawRef.current);
+      spinPivot.visible = !quadrupedRig;
+      spinPivot.quaternion.identity();
 
       roomRig.position.copy(roomBotPosRef.current);
       roomRig.rotation.set(0, 0, 0);
 
       root.add(roomRig);
+      roomBotCacheRef.current['ball-bot'] = {
+        group: roomRig,
+        ballRefs: { spinPivot, quadrupedRig },
+      };
       roomBotGroupRef.current = roomRig;
       ballSpinPivotRef.current = spinPivot;
       ballQuadrupedRigRef.current = quadrupedRig;
@@ -3858,6 +4077,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         ballQuadrupedRigRef.current.root.visible = true;
         ballQuadrupedRigRef.current.setFacingYaw(yaw);
       }
+      lastRaceHudRef.current.onTrack = false;
+      lastRaceHudRef.current.onTeleporter = false;
+      setRaceOnTrackUi(false);
+      setBallOnTeleporterUi(false);
+      syncRoomAndDroneVisibility();
       sound.playEnergySurge();
       notifyPilotState();
       onObjectSelectedRef.current?.(
@@ -3872,6 +4096,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       ballIsGroundedRef.current = true;
       if (ballSpinPivotRef.current) ballSpinPivotRef.current.visible = true;
       if (ballQuadrupedRigRef.current) ballQuadrupedRigRef.current.root.visible = false;
+      lastRaceHudRef.current.onTrack = true;
+      lastRaceHudRef.current.onTeleporter = false;
+      setRaceOnTrackUi(true);
+      setBallOnTeleporterUi(false);
+      syncRoomAndDroneVisibility();
       sound.playEnergySurge();
       notifyPilotState();
       onObjectSelectedRef.current?.(
@@ -3879,7 +4108,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         '¡Ball Bot desplegado en forma esférica en el Racecourse! Usa WASD para rodar, Shift/Clic para Turbo, Space para saltar y [T] para volver a la bahía.'
       );
     }
-  }, [notifyPilotState]);
+  }, [notifyPilotState, syncRoomAndDroneVisibility]);
 
   const selectFrontModel = useCallback(() => {
     if (selectButtonRigRef.current) {
@@ -3930,33 +4159,27 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (wateringBotCacheRef.current) {
         generateRoomBotAtSpawn(wateringBotCacheRef.current);
       } else {
-        const botLoader = new GLTFLoader();
-        botLoader.setMeshoptDecoder(MeshoptDecoder);
-        botLoader.load(
-          `/models/watering%20bot.glb`,
-          (gltf) => {
+        loadGlbCached([`/models/watering%20bot.glb`, `/watering%20bot.glb`])
+          .then(({ gltf }) => {
             wateringBotCacheRef.current = gltf.scene;
             if (selectedTargetIdRef.current === 'watering-bot') {
               generateRoomBotAtSpawn(gltf.scene);
             }
-          }
-        );
+          })
+          .catch(() => {});
       }
     } else if (front.id === 'minotaur') {
       if (minotaurCacheRef.current) {
         generateRoomMinotaurAtSpawn(minotaurCacheRef.current);
       } else {
-        const minoLoader = new GLTFLoader();
-        minoLoader.setMeshoptDecoder(MeshoptDecoder);
-        minoLoader.load(
-          `/models/minotaur.glb`,
-          (gltf) => {
+        loadGlbCached([`/models/minotaur.glb`, `/minotaur.glb`])
+          .then(({ gltf }) => {
             minotaurCacheRef.current = gltf.scene;
             if (selectedTargetIdRef.current === 'minotaur') {
               generateRoomMinotaurAtSpawn(gltf.scene);
             }
-          }
-        );
+          })
+          .catch(() => {});
       }
     } else if (front.id === 'trash-man') {
       const spawnTrashManWhenReady = () => {
@@ -3964,17 +4187,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         if (trashManCacheRef.current) {
           generateRoomTrashManAtSpawn(trashManCacheRef.current);
         } else {
-          const trashLoader = new GLTFLoader();
-          trashLoader.setMeshoptDecoder(MeshoptDecoder);
-          trashLoader.load(
-            `/models/trash%20man.glb`,
-            (gltf) => {
+          loadGlbCached([`/models/trash%20man.glb`, `/trash%20man.glb`])
+            .then(({ gltf }) => {
               trashManCacheRef.current = gltf.scene;
               if (selectedTargetIdRef.current === 'trash-man') {
                 generateRoomTrashManAtSpawn(gltf.scene);
               }
-            }
-          );
+            })
+            .catch(() => {});
         }
       };
 
@@ -4003,17 +4223,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         if (ballBotCacheRef.current) {
           generateRoomBallBotAtSpawn(ballBotCacheRef.current);
         } else {
-          const ballLoader = new GLTFLoader();
-          ballLoader.setMeshoptDecoder(MeshoptDecoder);
-          ballLoader.load(
-            `/models/ball%20bot.glb`,
-            (gltf) => {
+          loadGlbCached([`/models/ball%20bot.glb`, `/ball%20bot.glb`])
+            .then(({ gltf }) => {
               ballBotCacheRef.current = gltf.scene;
               if (selectedTargetIdRef.current === 'ball-bot') {
                 generateRoomBallBotAtSpawn(gltf.scene);
               }
-            }
-          );
+            })
+            .catch(() => {});
         }
       };
 
@@ -4026,6 +4243,20 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             ballRoomVelRef.current
           );
           roomBotYawRef.current = nextYaw;
+          roomBotPitchRef.current = -0.08;
+          ballIsGroundedRef.current = true;
+          ballSpinPivotRef.current?.quaternion.identity();
+          if (ballSpinPivotRef.current) {
+            ballSpinPivotRef.current.visible = !ballQuadrupedRigRef.current;
+          }
+          if (ballQuadrupedRigRef.current) {
+            ballQuadrupedRigRef.current.root.visible = true;
+            ballQuadrupedRigRef.current.setFacingYaw(nextYaw);
+          }
+          lastRaceHudRef.current.onTrack = false;
+          lastRaceHudRef.current.onTeleporter = false;
+          setRaceOnTrackUi(false);
+          setBallOnTeleporterUi(false);
           roomBotGroupRef.current.position.copy(roomBotPosRef.current);
           syncRoomAndDroneVisibility();
           notifyPilotState();
@@ -4253,6 +4484,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         return true;
       }
     })();
+    isSoftwareGlRef.current = isSoftwareGl;
 
     // Setup Scene
     const scene = new THREE.Scene();
@@ -4343,24 +4575,27 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     corridorFill.position.set(1, 10, 42);
     scene.add(corridorFill);
 
-    // Interior Shadow-Casting Ceiling SpotLights per Facility Zone
+    // Interior Ceiling SpotLights per Facility Zone (keep <= 3 total shadow casters for smooth room frames)
     const createInteriorSpot = (
       pos: [number, number, number],
       targetPos: [number, number, number],
       color: number,
       intensity: number,
       distance: number,
-      shadowSize: number
+      shadowSize: number,
+      castsShadow: boolean
     ) => {
       const spot = new THREE.SpotLight(color, intensity, distance, Math.PI / 2.35, 0.55, 1.35);
       spot.position.set(pos[0], pos[1], pos[2]);
       spot.target.position.set(targetPos[0], targetPos[1], targetPos[2]);
-      spot.castShadow = true;
-      spot.shadow.mapSize.set(shadowSize, shadowSize);
-      spot.shadow.camera.near = 0.5;
-      spot.shadow.camera.far = distance;
-      spot.shadow.bias = -0.0006;
-      spot.shadow.normalBias = 0.025;
+      spot.castShadow = castsShadow && !isSoftwareGl;
+      if (spot.castShadow) {
+        spot.shadow.mapSize.set(shadowSize, shadowSize);
+        spot.shadow.camera.near = 0.5;
+        spot.shadow.camera.far = distance;
+        spot.shadow.bias = -0.0006;
+        spot.shadow.normalBias = 0.025;
+      }
       scene.add(spot);
       scene.add(spot.target);
       return spot;
@@ -4369,14 +4604,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     const spotResHigh = isSoftwareGl ? 512 : 1024;
     const spotResMed = isSoftwareGl ? 512 : 768;
     overheadSpotsRef.current = [
-      // Arrival corridor & blast door
-      createInteriorSpot([1.17, 8.2, 26.0], [1.17, 0.0, 16.0], 0xbae6fd, 38, 44, spotResMed),
-      // Central hall (pedestal & shard storage)
-      createInteriorSpot([10.5, 8.6, -1.0], [6.0, 0.0, -2.5], 0xe0f2fe, 46, 38, spotResHigh),
-      // Right diagnostics wing (desk, data slate & overhead rails)
-      createInteriorSpot([26.5, 8.6, 1.5], [26.5, 0.5, 2.5], 0xf0f9ff, 50, 36, spotResHigh),
-      // Target testing bay (water-bot-range)
-      createInteriorSpot([10.0, 9.4, -28.0], [10.0, 0.0, -34.0], 0xd9f99d, 44, 46, spotResMed),
+      // Arrival corridor & blast door (non-shadow fill to keep shadow pass budget lean)
+      createInteriorSpot([1.17, 8.2, 26.0], [1.17, 0.0, 16.0], 0xbae6fd, 38, 44, spotResMed, false),
+      // Central hall (pedestal & shard storage) — primary interior shadow caster
+      createInteriorSpot([10.5, 8.6, -1.0], [6.0, 0.0, -2.5], 0xe0f2fe, 46, 38, spotResHigh, true),
+      // Right diagnostics wing (desk, data slate & overhead rails) — secondary interior shadow caster
+      createInteriorSpot([26.5, 8.6, 1.5], [26.5, 0.5, 2.5], 0xf0f9ff, 50, 36, spotResHigh, true),
+      // Target testing bay (water-bot-range) — non-shadow so switching rooms never adds a shadow pass
+      createInteriorSpot([10.0, 9.4, -28.0], [10.0, 0.0, -34.0], 0xd9f99d, 44, 46, spotResMed, false),
     ];
 
     // Accent Point Lights
@@ -4390,13 +4625,21 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     scene.add(tubeLight);
     tubeLightRef.current = tubeLight;
 
-    // Player headlamp / flashlight (with dynamic shadows)
+    // 2 permanent scene-level testing-room PointLights (always visible=true, intensity=0 when idle)
+    // so switching rooms NEVER alters NUM_POINT_LIGHTS or triggers WebGL shader recompilations
+    const roomPrimaryLight = new THREE.PointLight(0xe0f2fe, 0, 64, 1.25);
+    roomPrimaryLight.position.set(10.0, 8.6, -31.5);
+    scene.add(roomPrimaryLight);
+    roomPrimaryLightRef.current = roomPrimaryLight;
+
+    const roomSecondaryLight = new THREE.PointLight(0x86efac, 0, 76, 1.1);
+    roomSecondaryLight.position.set(10.0, 8.6, -42.0);
+    scene.add(roomSecondaryLight);
+    roomSecondaryLightRef.current = roomSecondaryLight;
+
+    // Player headlamp / flashlight (non-shadow to stay within 3-caster budget)
     const flashlight = new THREE.SpotLight(0xffffff, 3.0, 36, Math.PI / 4.8, 0.45, 1.25);
-    flashlight.castShadow = !isSoftwareGl;
-    flashlight.shadow.mapSize.set(512, 512);
-    flashlight.shadow.camera.near = 0.5;
-    flashlight.shadow.camera.far = 36;
-    flashlight.shadow.bias = -0.0005;
+    flashlight.castShadow = false;
     scene.add(flashlight);
     scene.add(flashlight.target);
     playerFlashlightRef.current = flashlight;
@@ -4462,7 +4705,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     };
 
     const handlePointerDown = (event: MouseEvent) => {
-      if (!renderer.domElement) return;
+      if (!renderer.domElement || loadingRef.current) return;
 
       // In pilot mode: dispatch unit-specific primary/secondary actions
       if (controlModeRef.current === 'bot') {
@@ -4542,7 +4785,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               ballIsGroundedRef.current = true;
               if (ballSpinPivotRef.current) ballSpinPivotRef.current.visible = true;
               if (ballQuadrupedRigRef.current) ballQuadrupedRigRef.current.root.visible = false;
+              lastRaceHudRef.current.onTrack = true;
+              lastRaceHudRef.current.onTeleporter = false;
+              setRaceOnTrackUi(true);
               setBallOnTeleporterUi(false);
+              syncRoomAndDroneVisibility();
               sound.playEnergySurge();
               notifyPilotState();
               onObjectSelectedRef.current?.(
@@ -4826,6 +5073,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
     // Keyboard controls for movement, rail panel, and control pedestal pilot mode
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (loadingRef.current) return;
       keysDownRef.current[e.key.toLowerCase()] = true;
       keysDownRef.current[e.code.toLowerCase()] = true;
 
@@ -5119,6 +5367,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                   ballIsGroundedRef.current = true;
                   if (ballSpinPivotRef.current) ballSpinPivotRef.current.visible = true;
                   if (ballQuadrupedRigRef.current) ballQuadrupedRigRef.current.root.visible = false;
+                  lastRaceHudRef.current.onTrack = true;
+                  lastRaceHudRef.current.onTeleporter = false;
+                  setRaceOnTrackUi(true);
+                  setBallOnTeleporterUi(false);
+                  syncRoomAndDroneVisibility();
                   sound.playEnergySurge();
                   notifyPilotState();
                   onObjectSelectedRef.current?.(
@@ -6978,11 +7231,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             notifyPilotState();
           },
         });
+        if (roomSecondaryLightRef.current) {
+          roomSecondaryLightRef.current.intensity = trashCollectionCtrlRef.current.getHoleLightIntensity();
+        }
       }
 
       // Update Racing Room (Ball Bot teleporter glow, track culling, bumper & boost pulses)
       if (activeRoomIdRef.current === 'racing-room' && racingRoomCtrlRef.current) {
         racingRoomCtrlRef.current.updateVisuals(delta, elapsedTime, true);
+        if (roomPrimaryLightRef.current) {
+          roomPrimaryLightRef.current.intensity = racingRoomCtrlRef.current.isOnTrack() ? 0 : 2.6;
+        }
       }
 
       // Animate rotating amber beacons on [BAJO CONSTRUCCION] billboard when visible
@@ -7203,17 +7462,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           0.74 + lavaWave * 0.24
         );
       }
-      if (propFx.brokenLampLight) {
-        const s1 = Math.sin(elapsedTime * 7.3) * Math.sin(elapsedTime * 19.7 + 1.2);
-        const s2 = Math.sin(elapsedTime * 31.4 + 0.4) * Math.cos(elapsedTime * 11.1);
-        const burst = Math.max(0, Math.min(1, ((s1 * 0.55 + s2 * 0.45) - 0.62) / 0.32));
-        propFx.brokenLampLight.intensity = 0.28 + 0.14 * Math.sin(elapsedTime * 2.4) + 1.15 * burst;
-        if (burst > 0.55) {
-          propFx.brokenLampLight.color.setHex(0x38bdf8);
-        } else {
-          propFx.brokenLampLight.color.setHex(0xf97316);
-        }
-      }
 
       for (let i = 0; i < propFx.fanBlades.length; i++) {
         const fb = propFx.fanBlades[i];
@@ -7267,6 +7515,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       racingRoomCtrlRef.current?.dispose();
       racingRoomCtrlRef.current = null;
       racingRoomLoadingRef.current = false;
+      disposeAllCachedRoomBots();
       deskCalibrationRigRef.current?.dispose();
       deskCalibrationRigRef.current = null;
       floorConduitRigRef.current?.dispose();
@@ -7281,7 +7530,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       animatedPropEffectsRef.current = {
         timeUniforms: [],
         intactLampLight: null,
-        brokenLampLight: null,
         fanBlades: [],
         disposables: [],
       };
@@ -7310,10 +7558,72 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     if (!scene || !camera || !controls) return;
 
     let isCancelled = false;
+    let readyFinalized = false;
+    let safetyTimer: number | null = null;
+    let settleRafId: number | null = null;
+    let lastReportedProgress = 0;
+
+    const emitStartupState = (next: StartupLoadState) => {
+      if (isCancelled) return;
+      const clamped = Math.max(lastReportedProgress, Math.min(100, Math.round(next.progress)));
+      lastReportedProgress = clamped;
+      onStartupLoadStateChangeRef.current?.({
+        ...next,
+        progress: clamped,
+      });
+    };
+
+    const finalizeWalkReady = () => {
+      if (isCancelled || readyFinalized) return;
+      readyFinalized = true;
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+        safetyTimer = null;
+      }
+
+      emitStartupState({
+        ready: false,
+        progress: 96,
+        stage: 'Compilando gráficos',
+        detail: 'Optimizando shaders para caminar sin cortes...',
+      });
+
+      // Compile shaders and settle 2 rendered frames before unlocking walking controls
+      settleRafId = requestAnimationFrame(() => {
+        if (isCancelled) return;
+        try {
+          if (rendererRef.current) {
+            rendererRef.current.compile(scene, camera);
+          }
+        } catch {
+          // Ignore compile edge cases on restricted WebGL drivers
+        }
+        settleRafId = requestAnimationFrame(() => {
+          if (isCancelled) return;
+          keysDownRef.current = {};
+          loadingRef.current = false;
+          setLoading(false);
+          emitStartupState({
+            ready: true,
+            progress: 100,
+            stage: 'Listo para caminar',
+            detail: 'Laboratorio calibrado y listo para explorar',
+          });
+        });
+      });
+    };
+
+    loadingRef.current = true;
     setLoading(true);
     setLoadError(null);
     setFallbackNotice(null);
     setSpawnerEntries([]);
+    emitStartupState({
+      ready: false,
+      progress: 6,
+      stage: 'Descargando laboratorio 3D',
+      detail: 'Cargando escenario principal y materiales...',
+    });
 
     // Clean previous model
     if (loadedModelGroupRef.current) {
@@ -7334,7 +7644,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     animatedPropEffectsRef.current = {
       timeUniforms: [],
       intactLampLight: null,
-      brokenLampLight: null,
       fanBlades: [],
       disposables: [],
     };
@@ -7427,6 +7736,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     dummyHitMeshesRef.current = [];
     roomColliderMeshesRef.current = [];
     dummyStatesRef.current.clear();
+    disposeAllCachedRoomBots();
     roomBotGroupRef.current = null;
     roomBotWaterJetRef.current = null;
     roomBotRotorRigRef.current = null;
@@ -7477,14 +7787,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     notifyDeskSelectionState();
     notifyPilotState();
 
-    const dracoLoader = new DRACOLoader();
-    dracoLoader.setDecoderPath('/draco/gltf/');
-    dracoLoader.preload();
-
-    const loader = new GLTFLoader();
-    loader.setCrossOrigin('anonymous');
-    loader.setMeshoptDecoder(MeshoptDecoder);
-    loader.setDRACOLoader(dracoLoader);
+    const loader = getSharedGltfLoader();
+    const bgTimers: number[] = [];
 
     const onLoadSuccess = async (gltf: { scene: THREE.Group }, loadedUrl: string) => {
       if (isCancelled) return;
@@ -7510,11 +7814,47 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       let foundStartChain: THREE.Object3D | null = null;
       let foundEndChain: THREE.Object3D | null = null;
       const isMainLevel = currentModel.fileName.includes('lab') || currentModel.id === 'lab-main';
+      if (isMainLevel) {
+        // Remove the broken lava lamp, its detached base, and its connected cables
+        // before traversing or building collisions (preserves the intact "lava lamp").
+        const nodesToRemove: THREE.Object3D[] = [];
+        root.traverse((obj: THREE.Object3D) => {
+          const n = obj.name.trim().toLowerCase();
+          const isBrokenLamp =
+            n.includes('broken lava lamp') ||
+            n.includes('broken_lava_lamp') ||
+            n.includes('broken-lava-lamp');
+          const isBrokenLampBase =
+            n.includes('lava lamp base') ||
+            n.includes('lava_lamp_base') ||
+            n.includes('lava-lamp-base');
+          const isBrokenLampCable =
+            n === 'cable' ||
+            n.startsWith('cable.') ||
+            n.startsWith('cable_') ||
+            n.startsWith('cable-');
+          if (isBrokenLamp || isBrokenLampBase || isBrokenLampCable) {
+            nodesToRemove.push(obj);
+          }
+        });
+        nodesToRemove.forEach((node) => {
+          node.parent?.remove(node);
+          node.traverse((sub: THREE.Object3D) => {
+            if (sub instanceof THREE.Mesh) {
+              sub.geometry?.dispose();
+              if (Array.isArray(sub.material)) {
+                sub.material.forEach((m) => m.dispose());
+              } else {
+                sub.material?.dispose();
+              }
+            }
+          });
+        });
+      }
+
       const grimeMatCache = new Map<string, THREE.Material>();
       const cableMat = createCyberpunkCableMaterial();
       const intactLavaLamp = createIntactLavaLampMaterial();
-      const brokenLavaLamp = createBrokenLavaLampMaterial();
-      const lavaLampBase = createLavaLampBaseMaterial();
       const leftDeskButtonProp = createDeskDirectionButtonMaterial('left');
       const rightDeskButtonProp = createDeskDirectionButtonMaterial('right');
       const fanProps = createFanPropMaterials();
@@ -7523,25 +7863,18 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         timeUniforms: [
           ...(cableTimeUniform ? [cableTimeUniform] : []),
           intactLavaLamp.timeUniform,
-          brokenLavaLamp.timeUniform,
-          lavaLampBase.timeUniform,
         ],
         intactLampLight: null,
-        brokenLampLight: null,
         fanBlades: [],
         disposables: [
           cableMat,
           intactLavaLamp.material,
-          brokenLavaLamp.material,
-          lavaLampBase.material,
           leftDeskButtonProp.material,
           rightDeskButtonProp.material,
           fanProps.housingMat,
           fanProps.ductBackMat,
           fanProps.bladeMat,
           ...intactLavaLamp.textures,
-          ...brokenLavaLamp.textures,
-          ...lavaLampBase.textures,
           ...leftDeskButtonProp.textures,
           ...rightDeskButtonProp.textures,
           ...fanProps.textures,
@@ -7838,30 +8171,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             child.castShadow = false;
           }
           if (child.material) {
-            const isCableNode = lowerName.includes('cable');
-            const isBrokenLavaLampNode =
-              lowerName.includes('broken lava lamp') ||
-              lowerName.includes('broken_lava_lamp') ||
-              lowerName.includes('broken-lava-lamp') ||
-              parentLower.includes('broken lava lamp') ||
-              parentLower.includes('broken_lava_lamp') ||
-              parentLower.includes('broken-lava-lamp');
-            const isLavaLampBaseNode =
-              lowerName.includes('lava lamp base') ||
-              lowerName.includes('lava_lamp_base') ||
-              lowerName.includes('lava-lamp-base') ||
-              parentLower.includes('lava lamp base') ||
-              parentLower.includes('lava_lamp_base') ||
-              parentLower.includes('lava-lamp-base');
             const isIntactLavaLampNode =
-              !isBrokenLavaLampNode &&
-              !isLavaLampBaseNode &&
-              (lowerName.includes('lava lamp') ||
-                lowerName.includes('lava_lamp') ||
-                lowerName.includes('lava-lamp') ||
-                parentLower.includes('lava lamp') ||
-                parentLower.includes('lava_lamp') ||
-                parentLower.includes('lava-lamp'));
+              lowerName.includes('lava lamp') ||
+              lowerName.includes('lava_lamp') ||
+              lowerName.includes('lava-lamp') ||
+              parentLower.includes('lava lamp') ||
+              parentLower.includes('lava_lamp') ||
+              parentLower.includes('lava-lamp');
             const isFanBladeNode =
               lowerName.includes('fan blade') ||
               lowerName.includes('fan_blade') ||
@@ -7888,8 +8204,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
             if (
               isIntactLavaLampNode ||
-              isBrokenLavaLampNode ||
-              isLavaLampBaseNode ||
               isFanBladeNode ||
               isFanHousingNode ||
               isDeskButtonNode
@@ -7903,12 +8217,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               lampLight.name = 'intact-lava-lamp-light';
               child.add(lampLight);
               animatedPropEffectsRef.current.intactLampLight = lampLight;
-            } else if (isBrokenLavaLampNode && !animatedPropEffectsRef.current.brokenLampLight) {
-              const sparkLight = new THREE.PointLight(0xf97316, 1.35, 11, 2);
-              sparkLight.position.set(0, 0.85, 0);
-              sparkLight.name = 'broken-lava-lamp-light';
-              child.add(sparkLight);
-              animatedPropEffectsRef.current.brokenLampLight = sparkLight;
             }
 
             const tuneLabGlassOrMaterial = (mat: THREE.Material): THREE.Material => {
@@ -7918,12 +8226,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               }
               if (isIntactLavaLampNode) {
                 return intactLavaLamp.material;
-              }
-              if (isBrokenLavaLampNode) {
-                return brokenLavaLamp.material;
-              }
-              if (isLavaLampBaseNode) {
-                return lavaLampBase.material;
               }
               if (isFanBladeNode) {
                 return fanProps.bladeMat;
@@ -7943,7 +8245,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 }
                 return isDarkDuctBackplate ? fanProps.ductBackMat : fanProps.housingMat;
               }
-              if (isCableNode || (mName.includes('cybertech') && !('map' in mat && mat.map))) {
+              if (mName.includes('cybertech') && !('map' in mat && mat.map)) {
                 return cableMat;
               }
               if ('envMapIntensity' in mat) {
@@ -8342,45 +8644,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
 
-      // ========================================================
-      // Spawner & Counterpart Pairing ("something spawner" + spawn/model)
-      // Places every spawner and its counterpart together at the same world position
-      // ========================================================
-      const pairedSpawners = await resolveAndPairSpawners(root, loader, {
-        isCancelled: () => isCancelled,
-        onExternalMeshCreated: (mesh) => {
-          totalMeshes++;
-          if (mesh.geometry) {
-            if (mesh.geometry.index) totalPolys += mesh.geometry.index.count / 3;
-            else if (mesh.geometry.attributes.position) totalPolys += mesh.geometry.attributes.position.count / 3;
-            if (mesh.geometry.attributes.position) totalVertices += mesh.geometry.attributes.position.count;
-          }
-          const lowerMeshName = mesh.name.toLowerCase();
-          if (/plant[\s_-]*bed/i.test(lowerMeshName)) {
-            mesh.visible = false;
-            mesh.castShadow = false;
-            mesh.receiveShadow = false;
-            return;
-          }
-          if (isWalkableFloorMesh(mesh)) {
-            floorMeshesRef.current.push(mesh);
-          }
-          if (lowerMeshName.includes('target') || lowerMeshName.includes('dummy')) {
-            targetDummiesRef.current.push(mesh);
-            dummyHitMeshesRef.current.push(mesh);
-          } else {
-            roomColliderMeshesRef.current.push(mesh);
-          }
-          originalMeshTransformsRef.current.set(mesh, {
-            pos: mesh.position.clone(),
-            origMat: mesh.material,
-          });
-        },
-      });
-      if (isCancelled) return;
-      spawnerEntriesRef.current = pairedSpawners;
-      setSpawnerEntries(pairedSpawners);
-
       // Register rooms per model ("cada uno tiene un cuarto correspondiente; cuando no hay modelos seleccionados, la sala está vacía")
       roomRegistryRef.current.clear();
       const roomSpawnerWorldPos = new THREE.Vector3(10.11, 0.26, -13.73);
@@ -8417,7 +8680,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             return;
           }
           if (rObj instanceof THREE.Mesh && rObj.visible && !rObj.userData?.isHighlightHelper) {
-            rObj.castShadow = true;
+            rObj.castShadow = false;
             rObj.receiveShadow = true;
             const mats = rObj.material
               ? Array.isArray(rObj.material)
@@ -8451,12 +8714,78 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             }
           } else if (rObj instanceof THREE.Mesh && !roomColliderMeshesRef.current.includes(rObj)) {
             roomColliderMeshesRef.current.push(rObj);
+            rObj.matrixAutoUpdate = false;
+            rObj.updateMatrix();
           }
         });
         waterRangeScoreboardCtrlRef.current?.dispose();
         waterRangeScoreboardCtrlRef.current = createWaterBotScoreboardController(waterRangeObj);
         waterRangeObj.visible = activeRoomIdRef.current === 'water-bot-range';
       };
+
+      // ========================================================
+      // Spawner & Counterpart Pairing ("something spawner" + spawn/model)
+      // Heavy decorative props (shard-storage2.glb) and hidden testing rooms stream in
+      // asynchronously in the background so walking unlocks immediately.
+      // ========================================================
+      const pairedSpawners = await resolveAndPairSpawners(root, loader, {
+        isCancelled: () => isCancelled,
+        deferExternalBases: isMainLevel
+          ? ['shardbox', 'shard', 'shardstorage', 'shardstorage2', 'room', 'waterbotrange', 'range', 'shootingrange']
+          : undefined,
+        onDeferredSpawnerResolved: (entry) => {
+          if (isCancelled || !entry.counterpartObject) return;
+          spawnerEntriesRef.current = [...spawnerEntriesRef.current, entry];
+          setSpawnerEntries(spawnerEntriesRef.current);
+          const lowerLabel = entry.counterpartName.toLowerCase();
+          if (entry.source === 'external-glb' && lowerLabel.includes('water-bot-range')) {
+            roomSpawnerWorldPos.set(...entry.worldPosition);
+            roomSpawnerWorldPosRef.current.copy(roomSpawnerWorldPos);
+            registerWaterBotRangeRoom(entry.counterpartObject);
+            if (
+              roomUnitKindRef.current === 'watering-bot' &&
+              roomBotGroupRef.current &&
+              controlModeRef.current !== 'bot'
+            ) {
+              roomBotPosRef.current.copy(wateringBotHomePosRef.current);
+              roomBotGroupRef.current.position.copy(wateringBotHomePosRef.current);
+            }
+            syncRoomAndDroneVisibility();
+            notifyPilotState();
+          }
+        },
+        onExternalMeshCreated: (mesh) => {
+          totalMeshes++;
+          if (mesh.geometry) {
+            if (mesh.geometry.index) totalPolys += mesh.geometry.index.count / 3;
+            else if (mesh.geometry.attributes.position) totalPolys += mesh.geometry.attributes.position.count / 3;
+            if (mesh.geometry.attributes.position) totalVertices += mesh.geometry.attributes.position.count;
+          }
+          const lowerMeshName = mesh.name.toLowerCase();
+          if (/plant[\s_-]*bed/i.test(lowerMeshName)) {
+            mesh.visible = false;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            return;
+          }
+          if (isWalkableFloorMesh(mesh)) {
+            floorMeshesRef.current.push(mesh);
+          }
+          if (lowerMeshName.includes('target') || lowerMeshName.includes('dummy')) {
+            targetDummiesRef.current.push(mesh);
+            dummyHitMeshesRef.current.push(mesh);
+          } else {
+            roomColliderMeshesRef.current.push(mesh);
+          }
+          originalMeshTransformsRef.current.set(mesh, {
+            pos: mesh.position.clone(),
+            origMat: mesh.material,
+          });
+        },
+      });
+      if (isCancelled) return;
+      spawnerEntriesRef.current = pairedSpawners;
+      setSpawnerEntries(pairedSpawners);
 
       for (const entry of pairedSpawners) {
         if (!entry.counterpartObject) continue;
@@ -8503,89 +8832,97 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
 
-      // Load dedicated testing rooms for Watering Bot ("water-bot-range.glb"), Minotaur ("training room2.glb"), and Trash-Man ("trash collection.glb")
+      // Schedule hidden testing rooms (water-bot-range.glb, training room2.glb) in the background
+      // after the main lab unlocks so they never stall startup or initial walking frames.
       if (isMainLevel) {
         const loadModularRoom = (
           urls: string[],
           onLoaded: (roomScene: THREE.Group) => void
         ) => {
-          let rIdx = 0;
-          const tryNext = () => {
-            if (isCancelled || rIdx >= urls.length) return;
-            const url = urls[rIdx++];
-            loader.load(
-              url,
-              (rGltf) => {
-                if (isCancelled) return;
-                onLoaded(rGltf.scene);
-              },
-              undefined,
-              () => tryNext()
-            );
-          };
-          tryNext();
+          loadGlbCached(urls)
+            .then(({ gltf }) => {
+              if (isCancelled) return;
+              onLoaded(gltf.scene);
+            })
+            .catch(() => {});
         };
 
-        // Ensure water-bot-range.glb always loads even when laboratoy3.glb has no "room spawner" node
-        if (!roomRegistryRef.current.has('water-bot-range')) {
-          loadModularRoom(
-            [`/models/water-bot-range.glb`, `/water-bot-range.glb`],
-            (waterRangeScene) => {
-              waterRangeScene.name = 'water_bot_range_room';
-              waterRangeScene.position.set(0, 0, 0);
-              waterRangeScene.quaternion.identity();
-              root.add(waterRangeScene);
-              registerWaterBotRangeRoom(waterRangeScene);
-              if (
-                roomUnitKindRef.current === 'watering-bot' &&
-                roomBotGroupRef.current &&
-                controlModeRef.current !== 'bot'
-              ) {
-                roomBotPosRef.current.copy(wateringBotHomePosRef.current);
-                roomBotGroupRef.current.position.copy(wateringBotHomePosRef.current);
-              }
-              syncRoomAndDroneVisibility();
-              notifyPilotState();
+        bgTimers.push(
+          window.setTimeout(() => {
+            if (isCancelled) return;
+            // Fallback in case laboratoy3.glb has no "room spawner" node
+            if (!roomRegistryRef.current.has('water-bot-range')) {
+              loadModularRoom(
+                [`/models/water-bot-range.glb`, `/water-bot-range.glb`],
+                (waterRangeScene) => {
+                  if (roomRegistryRef.current.has('water-bot-range')) return;
+                  waterRangeScene.name = 'water_bot_range_room';
+                  waterRangeScene.position.set(0, 0, 0);
+                  waterRangeScene.quaternion.identity();
+                  root.add(waterRangeScene);
+                  registerWaterBotRangeRoom(waterRangeScene);
+                  if (
+                    roomUnitKindRef.current === 'watering-bot' &&
+                    roomBotGroupRef.current &&
+                    controlModeRef.current !== 'bot'
+                  ) {
+                    roomBotPosRef.current.copy(wateringBotHomePosRef.current);
+                    roomBotGroupRef.current.position.copy(wateringBotHomePosRef.current);
+                  }
+                  syncRoomAndDroneVisibility();
+                  notifyPilotState();
+                }
+              );
             }
-          );
-        }
 
-        loadModularRoom(
-          [
-            `/models/training%20room2.glb`,
-            `/training%20room2.glb`,
-            `/models/training%20room.glb`,
-            `/training%20room.glb`,
-          ],
-          (trainingScene) => {
-            const ctrl = prepareTrainingRoom(trainingScene, roomSpawnerWorldPos, root);
-            trainingRoomCtrlRef.current = ctrl;
-            root.add(trainingScene);
-            trainingScene.updateMatrixWorld(true);
-            // If guardian_spire.glb already finished preloading, mount it immediately at `enemy spawn`
-            if (guardianSpireCacheRef.current) {
-              ctrl.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
-            }
-            roomRegistryRef.current.set('training-room', trainingScene);
-            trainingScene.visible = activeRoomIdRef.current === 'training-room';
-            if (roomUnitKindRef.current === 'minotaur' && roomBotGroupRef.current) {
-              roomBotPosRef.current.y = ctrl.floorY;
-              roomBotGroupRef.current.position.y = ctrl.floorY;
-            }
-            trainingScene.traverse((rObj) => {
-              if (rObj instanceof THREE.Mesh && rObj.visible && !rObj.userData?.isHighlightHelper) {
-                originalMeshTransformsRef.current.set(rObj, {
-                  pos: rObj.position.clone(),
-                  origMat: rObj.material,
-                });
+            loadModularRoom(
+              [
+                `/models/training%20room2.glb`,
+                `/training%20room2.glb`,
+                `/models/training%20room.glb`,
+                `/training%20room.glb`,
+              ],
+              (trainingScene) => {
+                const mountTraining = async () => {
+                  const ctrl = prepareTrainingRoom(trainingScene, roomSpawnerWorldPos, root);
+                  trainingScene.updateMatrixWorld(true);
+                  if (guardianSpireCacheRef.current) {
+                    ctrl.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+                  }
+                  if (activeRoomIdRef.current !== 'training-room') {
+                    await warmDetachedObjectShaders(trainingScene);
+                    if (isCancelled || loadedModelGroupRef.current !== root) {
+                      ctrl.dispose();
+                      return;
+                    }
+                  }
+                  trainingRoomCtrlRef.current = ctrl;
+                  root.add(trainingScene);
+                  trainingScene.updateMatrixWorld(true);
+                  roomRegistryRef.current.set('training-room', trainingScene);
+                  trainingScene.visible = activeRoomIdRef.current === 'training-room';
+                  if (roomUnitKindRef.current === 'minotaur' && roomBotGroupRef.current) {
+                    roomBotPosRef.current.y = ctrl.floorY;
+                    roomBotGroupRef.current.position.y = ctrl.floorY;
+                  }
+                  trainingScene.traverse((rObj) => {
+                    if (rObj instanceof THREE.Mesh && rObj.visible && !rObj.userData?.isHighlightHelper) {
+                      originalMeshTransformsRef.current.set(rObj, {
+                        pos: rObj.position.clone(),
+                        origMat: rObj.material,
+                      });
+                    }
+                  });
+                  syncRoomAndDroneVisibility();
+                  notifyPilotState();
+                };
+                void mountTraining();
               }
-            });
-            syncRoomAndDroneVisibility();
-            notifyPilotState();
-          }
+            );
+          }, 450)
         );
 
-        // Note: trash collection.glb is now loaded strictly on demand via ensureTrashCollectionRoomLoaded()
+        // Note: trash collection.glb is loaded strictly on demand via ensureTrashCollectionRoomLoaded()
         // when Trash-Man is selected, avoiding startup GLB fetch, procedural texture builds, and shader prep.
 
         // Mount "[BAJO CONSTRUCCION]" industrial 3D billboard in the testing bay for models without a room yet
@@ -8752,159 +9089,117 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         wateringBotHomePosRef.current.copy(dsPos);
       }
 
+      // Stream docked laboratory robots & background rooms in parallel AFTER walking unlocks,
+      // while the player spawns in the Arrival Corridor behind the closed airlock door.
       if (isMainLevel) {
-        if (wateringBotCacheRef.current) {
-          spawnOrMoveWateringBot(wateringBotCacheRef.current, 'pulli-1', true, true);
-        } else {
-          const droneUrls = [
-            `/models/watering%20bot.glb?v=${Date.now()}`,
-            `/watering%20bot.glb?v=${Date.now()}`,
-          ];
-          let dIdx = 0;
-          const tryPreloadDrone = () => {
-            if (isCancelled || dIdx >= droneUrls.length) return;
-            const dUrl = droneUrls[dIdx++];
-            loader.load(
-              dUrl,
-              (botGltf) => {
-                if (isCancelled) return;
-                wateringBotCacheRef.current = botGltf.scene;
-                if (!wateringBotGroupRef.current) {
-                  spawnOrMoveWateringBot(botGltf.scene, 'pulli-1', true, true);
-                }
-                if (selectedTargetIdRef.current === 'watering-bot' && !roomBotSpawnedRef.current) {
-                  generateRoomBotAtSpawn(botGltf.scene);
-                }
-              },
-              undefined,
-              () => tryPreloadDrone()
-            );
-          };
-          tryPreloadDrone();
-        }
+        bgTimers.push(
+          window.setTimeout(() => {
+            if (isCancelled) return;
 
-        // Preload and dock Ball Bot onto pulli-2
-        if (ballBotCacheRef.current) {
-          spawnOrMoveBallBot(ballBotCacheRef.current, true);
-        } else {
-          const ballUrls = [
-            `/models/ball%20bot.glb`,
-            `/ball%20bot.glb`,
-          ];
-          let bIdx = 0;
-          const tryPreloadBallBot = () => {
-            if (isCancelled || bIdx >= ballUrls.length) return;
-            const bUrl = ballUrls[bIdx++];
-            loader.load(
-              bUrl,
-              (bbGltf) => {
-                if (isCancelled) return;
-                ballBotCacheRef.current = bbGltf.scene;
-                if (!ballBotGroupRef.current) {
-                  spawnOrMoveBallBot(bbGltf.scene, true);
-                }
-              },
-              undefined,
-              () => tryPreloadBallBot()
-            );
-          };
-          tryPreloadBallBot();
-        }
+            // Dock Watering Bot onto pulli-1
+            if (wateringBotCacheRef.current) {
+              spawnOrMoveWateringBot(wateringBotCacheRef.current, 'pulli-1', true, true);
+            } else {
+              loadGlbCached([`/models/watering%20bot.glb`, `/watering%20bot.glb`])
+                .then(({ gltf }) => {
+                  if (isCancelled) return;
+                  wateringBotCacheRef.current = gltf.scene;
+                  if (!wateringBotGroupRef.current) {
+                    spawnOrMoveWateringBot(gltf.scene, 'pulli-1', true, true);
+                  }
+                  if (selectedTargetIdRef.current === 'watering-bot' && !roomBotSpawnedRef.current) {
+                    generateRoomBotAtSpawn(gltf.scene);
+                  }
+                })
+                .catch(() => {});
+            }
 
-        // Preload and dock Minotaur inside lab-tube.3
-        if (minotaurCacheRef.current) {
-          spawnOrMoveMinotaur(minotaurCacheRef.current, true);
-        } else {
-          const minoUrls = [
-            `/models/minotaur.glb`,
-            `/minotaur.glb`,
-          ];
-          let mIdx = 0;
-          const tryPreloadMinotaur = () => {
-            if (isCancelled || mIdx >= minoUrls.length) return;
-            const mUrl = minoUrls[mIdx++];
-            loader.load(
-              mUrl,
-              (mtGltf) => {
-                if (isCancelled) return;
-                minotaurCacheRef.current = mtGltf.scene;
-                if (!minotaurGroupRef.current) {
-                  spawnOrMoveMinotaur(mtGltf.scene, true);
-                }
-                if (selectedTargetIdRef.current === 'minotaur' && !roomBotSpawnedRef.current) {
-                  generateRoomMinotaurAtSpawn(mtGltf.scene);
-                }
-              },
-              undefined,
-              () => tryPreloadMinotaur()
-            );
-          };
-          tryPreloadMinotaur();
-        }
+            // Dock Ball Bot onto pulli-2
+            if (ballBotCacheRef.current) {
+              spawnOrMoveBallBot(ballBotCacheRef.current, true);
+            } else {
+              loadGlbCached([`/models/ball%20bot.glb`, `/ball%20bot.glb`])
+                .then(({ gltf }) => {
+                  if (isCancelled) return;
+                  ballBotCacheRef.current = gltf.scene;
+                  if (!ballBotGroupRef.current) {
+                    spawnOrMoveBallBot(gltf.scene, true);
+                  }
+                })
+                .catch(() => {});
+            }
 
-        // Preload Guardian Spire and deploy it directly to `training room2` at `enemy spawn` (not on lab-tube.4)
-        if (guardianSpireCacheRef.current) {
-          trainingRoomCtrlRef.current?.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
-        } else {
-          const spireUrls = [
-            `/models/guardian_spire.glb`,
-            `/guardian_spire.glb`,
-          ];
-          let gIdx = 0;
-          const tryPreloadSpire = () => {
-            if (isCancelled || gIdx >= spireUrls.length) return;
-            const gUrl = spireUrls[gIdx++];
-            loader.load(
-              gUrl,
-              (gsGltf) => {
-                if (isCancelled) return;
-                guardianSpireCacheRef.current = gsGltf.scene;
-                trainingRoomCtrlRef.current?.mountGuardianSpireEnemy(gsGltf.scene);
-              },
-              undefined,
-              () => tryPreloadSpire()
-            );
-          };
-          tryPreloadSpire();
-        }
+            // Dock Minotaur inside lab-tube.3
+            if (minotaurCacheRef.current) {
+              spawnOrMoveMinotaur(minotaurCacheRef.current, true);
+            } else {
+              loadGlbCached([`/models/minotaur.glb`, `/minotaur.glb`])
+                .then(({ gltf }) => {
+                  if (isCancelled) return;
+                  minotaurCacheRef.current = gltf.scene;
+                  if (!minotaurGroupRef.current) {
+                    spawnOrMoveMinotaur(gltf.scene, true);
+                  }
+                  if (selectedTargetIdRef.current === 'minotaur' && !roomBotSpawnedRef.current) {
+                    generateRoomMinotaurAtSpawn(gltf.scene);
+                  }
+                })
+                .catch(() => {});
+            }
 
-        // Preload and dock Trash-Man onto pulli-3
-        if (trashManCacheRef.current) {
-          spawnOrMoveTrashMan(trashManCacheRef.current, true);
-        } else {
-          const trashUrls = [
-            `/models/trash%20man.glb`,
-            `/trash%20man.glb`,
-          ];
-          let tIdx = 0;
-          const tryPreloadTrashMan = () => {
-            if (isCancelled || tIdx >= trashUrls.length) return;
-            const tUrl = trashUrls[tIdx++];
-            loader.load(
-              tUrl,
-              (tmGltf) => {
-                if (isCancelled) return;
-                trashManCacheRef.current = tmGltf.scene;
-                if (!trashManGroupRef.current) {
-                  spawnOrMoveTrashMan(tmGltf.scene, true);
-                }
-                if (selectedTargetIdRef.current === 'trash-man' && !roomBotSpawnedRef.current) {
-                  generateRoomTrashManAtSpawn(tmGltf.scene);
-                }
-              },
-              undefined,
-              () => tryPreloadTrashMan()
-            );
-          };
-          tryPreloadTrashMan();
-        }
+            // Dock Trash-Man onto pulli-3
+            if (trashManCacheRef.current) {
+              spawnOrMoveTrashMan(trashManCacheRef.current, true);
+            } else {
+              loadGlbCached([`/models/trash%20man.glb`, `/trash%20man.glb`])
+                .then(({ gltf }) => {
+                  if (isCancelled) return;
+                  trashManCacheRef.current = gltf.scene;
+                  if (!trashManGroupRef.current) {
+                    spawnOrMoveTrashMan(gltf.scene, true);
+                  }
+                  if (selectedTargetIdRef.current === 'trash-man' && !roomBotSpawnedRef.current) {
+                    generateRoomTrashManAtSpawn(gltf.scene);
+                  }
+                })
+                .catch(() => {});
+            }
+          }, 120)
+        );
 
-        // Silently warm-load racing room.glb in background after main lab mounts so calling Ball Bot is instant
-        window.setTimeout(() => {
-          if (!isCancelled) {
-            ensureRacingRoomLoaded(undefined, true);
-          }
-        }, 650);
+        // Warm-load Guardian Spire (for training room2) and racing room2.glb lazily after docked robots
+        bgTimers.push(
+          window.setTimeout(() => {
+            if (isCancelled) return;
+            if (guardianSpireCacheRef.current) {
+              trainingRoomCtrlRef.current?.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+            } else {
+              loadGlbCached([`/models/guardian_spire.glb`, `/guardian_spire.glb`])
+                .then(({ gltf }) => {
+                  if (isCancelled) return;
+                  guardianSpireCacheRef.current = gltf.scene;
+                  trainingRoomCtrlRef.current?.mountGuardianSpireEnemy(gltf.scene);
+                })
+                .catch(() => {});
+            }
+          }, 700)
+        );
+
+        bgTimers.push(
+          window.setTimeout(() => {
+            if (!isCancelled) {
+              ensureTrashCollectionRoomLoaded(undefined, true);
+            }
+          }, 1000)
+        );
+
+        bgTimers.push(
+          window.setTimeout(() => {
+            if (!isCancelled) {
+              ensureRacingRoomLoaded(undefined, true);
+            }
+          }, 1500)
+        );
       }
 
       // Calculate and set grounded spawning position
@@ -8963,46 +9258,71 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         });
       }
 
-      setLoading(false);
+      // Main lab geometry, collisions, and spawn are ready — unlock walking immediately
+      finalizeWalkReady();
     };
 
-    // Load with fallback paths and cache-buster
-    const cacheBust = `?v=${Date.now()}`;
+    // Load with clean cacheable URLs matching <link rel="preload" href="./models/laboratoy3.glb">
     const tryUrls = [
-      `${currentModel.path}${cacheBust}`,
-      `/laboratoy3.glb${cacheBust}`,
-      `/models/laboratory3.glb${cacheBust}`,
-      `/laboratory3.glb${cacheBust}`,
-      `/models/lab-compressed.glb${cacheBust}`,
-      `/lab-compressed.glb${cacheBust}`,
+      currentModel.path,
+      `/laboratoy3.glb`,
+      `/models/laboratory3.glb`,
+      `/laboratory3.glb`,
+      `/models/lab-compressed.glb`,
+      `/lab-compressed.glb`,
     ];
 
-    let urlIndex = 0;
-    const attemptLoad = () => {
-      if (isCancelled) return;
-      const url = tryUrls[urlIndex];
-      loader.load(
-        url,
-        (gltf) => onLoadSuccess(gltf, url),
-        undefined,
-        (err) => {
-          urlIndex++;
-          if (urlIndex < tryUrls.length) {
-            attemptLoad();
-          } else {
-            console.error(`All model fallback paths failed (last: ${url}):`, err);
-            setLoadError(`Unable to load ${currentModel.fileName}.`);
-            setLoading(false);
-          }
+    loadGlbCached(tryUrls, {
+      bypassMemoryCache: true,
+      onProgress: (loaded, total) => {
+        if (isCancelled || total <= 0) return;
+        const ratio = Math.max(0, Math.min(1, loaded / total));
+        const pct = 8 + Math.round(ratio * 68);
+        if (pct > lastReportedProgress) {
+          emitStartupState({
+            ready: false,
+            progress: pct,
+            stage: 'Descargando laboratorio 3D',
+            detail: `Cargando escenario principal (${Math.round(ratio * 100)}%)...`,
+          });
         }
-      );
-    };
-
-    attemptLoad();
+      },
+    })
+      .then(({ gltf, url }) => {
+        if (isCancelled) return;
+        emitStartupState({
+          ready: false,
+          progress: 82,
+          stage: 'Construyendo colisiones',
+          detail: 'Calibrando piso, muros y punto de inicio...',
+        });
+        onLoadSuccess(gltf, url);
+      })
+      .catch((err) => {
+        if (isCancelled) return;
+        console.error(`All model fallback paths failed:`, err);
+        const errMsg = `No se pudo cargar ${currentModel.fileName}.`;
+        setLoadError(errMsg);
+        loadingRef.current = false;
+        setLoading(false);
+        emitStartupState({
+          ready: false,
+          progress: 100,
+          stage: 'Error al cargar el laboratorio',
+          detail: errMsg,
+          error: errMsg,
+        });
+      });
 
     return () => {
       isCancelled = true;
-      dracoLoader.dispose();
+      bgTimers.forEach((id) => window.clearTimeout(id));
+      if (safetyTimer !== null) {
+        window.clearTimeout(safetyTimer);
+      }
+      if (settleRafId !== null) {
+        cancelAnimationFrame(settleRafId);
+      }
     };
   }, [currentModel]);
 
@@ -9350,19 +9670,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           </div>
         )}
         </div>
-
-        {/* Loading HUD overlay inside Layer 2 */}
-        {loading && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-neutral-950/90">
-            <div className="w-16 h-16 rounded-full border-2 border-cyan-500/20 border-t-cyan-400 animate-spin mb-4" />
-            <div className="font-orbitron text-sm tracking-widest text-cyan-400 font-semibold uppercase">
-              MATERIALIZING LAB PROTOCOLS
-            </div>
-            <div className="text-xs text-neutral-400 mt-1 font-mono-code">
-              Aligning spawners and [player-spawn] in {currentModel.fileName}...
-            </div>
-          </div>
-        )}
       </div>
 
       {/* SGX Layer 3: Interactive HUD Controls & System Alerts */}

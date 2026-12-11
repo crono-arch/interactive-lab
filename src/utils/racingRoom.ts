@@ -29,6 +29,7 @@ export interface RacingRoomController {
   trackSpawnYaw: number;
   ballRadius: number;
   teleporterPos: THREE.Vector3;
+  trackLightPos: THREE.Vector3;
   isOnTrack: () => boolean;
   isOnTeleporter: (pos: THREE.Vector3) => boolean;
   teleportToTrack: (pos: THREE.Vector3, vel: THREE.Vector3) => number;
@@ -672,11 +673,6 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     }
   });
 
-  // Minimal dynamic lighting (only 1-2 active non-shadow lights at any time to keep fragment shaders fast)
-  const stagingLight = new THREE.PointLight(0x7dd3fc, 2.6, 36, 1.3);
-  stagingLight.position.set(11.0, 7.2, -22.0);
-  roomRoot.add(stagingLight);
-
   const trackCenter = new THREE.Vector3(0, -4.26, -67.24);
   const trackSpan = new THREE.Vector3(116, 4, 64);
   if (!trackWorldBox.isEmpty()) {
@@ -687,13 +683,11 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
   const northCheckpointZ = trackCenter.z - trackSpan.z * 0.22;
   const fallRespawnY = (!trackWorldBox.isEmpty() ? trackWorldBox.min.y : -9.0) - 12.0;
 
-  const trackLight = new THREE.PointLight(0xe0f2fe, 6.2, 260, 0.7);
-  trackLight.position.set(
+  const trackLightPos = new THREE.Vector3(
     trackCenter.x,
     (!trackWorldBox.isEmpty() ? trackWorldBox.max.y : -4.0) + 28.0,
     trackCenter.z
   );
-  roomRoot.add(trackLight);
 
   // Build O(1) Spatial Grid for Track_Surface upward-facing triangles
   const trackGrid = new Map<number, TriSample[]>();
@@ -978,13 +972,6 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
   };
   refreshScoreboard(true);
 
-  const syncZoneLights = () => {
-    // Only illuminate the zone the player is currently in (cuts per-pixel PBR light work in half)
-    stagingLight.visible = !onTrack;
-    trackLight.visible = true;
-  };
-  syncZoneLights();
-
   const teleportToTrack = (pos: THREE.Vector3, vel: THREE.Vector3): number => {
     onTrack = true;
     onTeleporterNow = false;
@@ -998,7 +985,6 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     boostTimer = 0;
     teleporterCooldown = 1.2;
     isGrounded = true;
-    syncZoneLights();
     refreshScoreboard(true);
     return trackSpawnYaw;
   };
@@ -1011,7 +997,6 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     boostTimer = 0;
     teleporterCooldown = 1.2;
     isGrounded = true;
-    syncZoneLights();
     refreshScoreboard(true);
     return 0; // Face +Z toward observation window
   };
@@ -1376,6 +1361,7 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     trackSpawnYaw,
     ballRadius,
     teleporterPos,
+    trackLightPos,
     isOnTrack: () => onTrack,
     isOnTeleporter,
     teleportToTrack,

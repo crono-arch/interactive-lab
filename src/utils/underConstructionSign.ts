@@ -591,11 +591,6 @@ export function createUnderConstructionSign(): UnderConstructionSignAssembly {
     group.add(cone);
   }
 
-  // Dedicated front warm illumination so the billboard reads brightly through the observation glass
-  const frontLight = new THREE.PointLight(0xfde68a, 4.2, 26, 1.25);
-  frontLight.position.set(0, 6.2, 4.8);
-  group.add(frontLight);
-
   group.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = false;

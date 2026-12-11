@@ -455,10 +455,6 @@ export function buildBallBotQuadrupedRig(
     if (lensMesh) bodyGroup.add(lensMesh);
   }
 
-  const eyeLight = new THREE.PointLight(0x38bdf8, 1.35, 8.5);
-  eyeLight.position.set(0, 4.7 * QUADRUPED_SCALE, 23.0 * QUADRUPED_SCALE);
-  bodyGroup.add(eyeLight);
-
   const legSpecs: Array<{
     id: 'FL' | 'FR' | 'BL' | 'BR';
     signX: 1 | -1;

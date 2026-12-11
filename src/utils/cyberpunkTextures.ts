@@ -668,32 +668,42 @@ export function createIntactLavaLampMaterial(): AnimatedPropMaterialHandle {
   return { material, timeUniform, textures: [] };
 }
 
+export interface BrokenLavaLampMaterialHandle extends AnimatedPropMaterialHandle {
+  capMaterial: THREE.MeshPhysicalMaterial;
+}
+
 /**
- * Damaged / shattered sci-fi lava lamp shader for node "broken lava lamp"
- * (local Y bounds: -3.87 .. +2.45, lying horizontally on the lab floor).
- * - End cap (y <= -2.76): scorched dark weathered titanium
- * - Fractured neck collar (y >= +2.29): charred broken rim with sparking embers
- * - Shattered glass (-2.76 .. +2.29): spiderweb shatter cracks, scuffed glass,
- *   gravity-pooled dying lava resting along the lower floor-side with erratic short-circuit flickers.
+ * Damaged / shattered sci-fi lava lamp materials for node "broken lava lamp"
+ * (lying horizontally on the lab floor, rotated 90° around Z at y ≈ 1.70m):
+ * - `material` (glass primitive, local Y: -2.77 .. +2.45): real translucent clearcoat glass
+ *   with seamless 3D Voronoi shatter cracks, frosted broken mouth rim, crisp Fresnel
+ *   reflections, and gravity-pooled residual magenta/coral/amber wax + sapphire fluid
+ *   resting along the lower inner wall facing the floor.
+ * - `capMaterial` (base.005 primitive, local Y: -3.87 .. -2.77): opaque lathe-machined
+ *   brushed titanium end cap with chrome trim and muted LED collar matching the intact lamp.
  */
-export function createBrokenLavaLampMaterial(): AnimatedPropMaterialHandle {
+export function createBrokenLavaLampMaterial(): BrokenLavaLampMaterialHandle {
   const timeUniform = { value: 0 };
 
   const material = new THREE.MeshPhysicalMaterial({
-    name: 'BrokenLavaLampMat',
-    color: new THREE.Color('#131b29'),
+    name: 'BrokenLavaLampGlassMat',
+    color: new THREE.Color('#0d2444'),
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 1.0,
-    roughness: 0.32,
-    metalness: 0.25,
-    clearcoat: 0.72,
-    clearcoatRoughness: 0.22,
-    envMapIntensity: 1.5,
+    roughness: 0.08,
+    metalness: 0.0,
+    ior: 1.5,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 2.15,
+    transparent: true,
+    opacity: 1.0,
+    depthWrite: false,
     side: THREE.DoubleSide,
   });
 
   material.userData.timeUniform = timeUniform;
-  material.customProgramCacheKey = () => 'broken-lava-lamp-v2';
+  material.customProgramCacheKey = () => 'broken-lava-lamp-glass-v3';
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
@@ -723,140 +733,259 @@ export function createBrokenLavaLampMaterial(): AnimatedPropMaterialHandle {
         varying vec3 vBrokenWorldPos;
         varying vec3 vBrokenWorldNormal;
 
-        vec2 brokenHash2(vec2 p) {
-          p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-          return fract(sin(p) * 43758.5453);
+        vec3 brokenHash3(vec3 p) {
+          p = vec3(
+            dot(p, vec3(127.1, 311.7, 74.7)),
+            dot(p, vec3(269.5, 183.3, 246.1)),
+            dot(p, vec3(113.5, 271.9, 124.6))
+          );
+          return fract(sin(p) * 43758.5453123);
         }
 
-        // Voronoi edge distance for crisp spiderweb glass shatter lines
-        float shatterCracks(vec3 p) {
-          float angle = atan(p.z, p.x);
-          vec2 uv = vec2(angle * 2.1, p.y * 1.35);
-          vec2 n = floor(uv);
-          vec2 f = fract(uv);
-
+        // Seamless 3D Voronoi cell edge distance (zero cylindrical atan seam)
+        float voronoiEdge3D(vec3 p) {
+          vec3 n = floor(p);
+          vec3 f = fract(p);
           float d1 = 8.0;
           float d2 = 8.0;
-          for (int j = -1; j <= 1; j++) {
-            for (int i = -1; i <= 1; i++) {
-              vec2 g = vec2(float(i), float(j));
-              vec2 o = brokenHash2(n + g);
-              vec2 r = g + o - f;
-              float d = dot(r, r);
-              if (d < d1) {
-                d2 = d1;
-                d1 = d;
-              } else if (d < d2) {
-                d2 = d;
+          for (int k = -1; k <= 1; k++) {
+            for (int j = -1; j <= 1; j++) {
+              for (int i = -1; i <= 1; i++) {
+                vec3 g = vec3(float(i), float(j), float(k));
+                vec3 o = brokenHash3(n + g);
+                vec3 r = g + o - f;
+                float d = dot(r, r);
+                if (d < d1) {
+                  d2 = d1;
+                  d1 = d;
+                } else if (d < d2) {
+                  d2 = d;
+                }
               }
             }
           }
-          float edge = sqrt(d2) - sqrt(d1);
-          // Primary fracture network concentrated near impact belly (y ~ 0.25) and broken neck (y ~ 2.2)
-          float impactWeight = smoothstep(3.1, 0.2, abs(p.y - 0.35)) + 0.7 * smoothstep(1.2, 2.35, p.y);
-          float crackLine = 1.0 - smoothstep(0.018, 0.068, edge);
-          return crackLine * clamp(impactWeight, 0.25, 1.0);
+          return sqrt(d2) - sqrt(d1);
         }
 
-        // Erratic electrical short-circuit flicker
-        float brokenFlicker(float t) {
-          float s1 = sin(t * 7.3) * sin(t * 19.7 + 1.2);
-          float s2 = sin(t * 31.4 + 0.4) * cos(t * 11.1);
-          float burst = smoothstep(0.62, 0.94, s1 * 0.55 + s2 * 0.45);
-          float sputter = 0.26 + 0.14 * sin(t * 2.4) + 0.75 * burst;
-          return clamp(sputter, 0.12, 1.35);
+        // Returns vec2(crispCrackLine, frostedCrackHalo) completely seamless in 3D local space
+        vec2 evalBrokenGlassCracks(vec3 p) {
+          // Slight organic warp so fracture webs look like real stressed borosilicate glass
+          vec3 warp = vec3(
+            sin(p.y * 2.3 + p.z * 1.9),
+            cos(p.x * 2.1 - p.z * 2.4),
+            sin(p.x * 1.8 + p.y * 2.1)
+          ) * 0.14;
+
+          float ePrimary = voronoiEdge3D((p + warp) * 1.55);
+          float eMicro = voronoiEdge3D((p - warp * 0.6) * 3.45);
+
+          // Concentrate primary web near mid-body impact & broken open mouth (y -> +2.45)
+          float impactZone = smoothstep(3.2, 0.3, abs(p.y - 0.55));
+          float mouthZone = smoothstep(1.35, 2.38, p.y);
+          float baseCollarZone = smoothstep(-1.9, -2.75, p.y);
+          float crackDensity = clamp(0.32 + impactZone * 0.75 + mouthZone * 0.95 + baseCollarZone * 0.35, 0.25, 1.0);
+
+          float primaryLine = (1.0 - smoothstep(0.012, 0.052, ePrimary)) * crackDensity;
+          float microLine = (1.0 - smoothstep(0.010, 0.048, eMicro)) * (mouthZone * 0.85 + impactZone * 0.35);
+          float rimChip = smoothstep(2.22, 2.44, p.y);
+
+          float crispLine = clamp(max(primaryLine, microLine * 0.85) + rimChip * 0.72, 0.0, 1.0);
+          float frostHalo = clamp(
+            (1.0 - smoothstep(0.04, 0.16, ePrimary)) * crackDensity * 0.42 +
+            rimChip * 0.85,
+            0.0,
+            1.0
+          );
+          return vec2(crispLine, frostHalo);
+        }
+
+        // Returns vec3(poolMask, waxBlobMask, heatGradient) for gravity-settled residual lava inside the tube
+        vec3 evalResidualLava(vec3 lp, vec3 wp, float t) {
+          // Horizontal tube world Y spans roughly 0.00m (floor contact) to ~3.35m (top wall)
+          float wave =
+            0.10 * sin(lp.y * 1.85 + t * 0.42) +
+            0.06 * cos(lp.z * 2.4 - t * 0.32) +
+            0.05 * sin((lp.y + lp.z) * 3.1 + t * 0.28);
+
+          // Deeper pool near the intact cap end (-2.7..+1.0), tapering into a wet spill ribbon toward open mouth (+2.4)
+          float poolDepth = mix(0.92, 0.52, smoothstep(-1.6, 2.25, lp.y));
+          float poolMask = 1.0 - smoothstep(poolDepth - 0.34, poolDepth + 0.18, wp.y + wave);
+
+          // Clinging residual wax blobs & slow streaks along the lower inner glass wall
+          vec3 q = vec3(lp.x * 1.4, lp.y * 0.95, lp.z * 1.4);
+          float swirl =
+            sin(q.y * 2.6 + t * 0.35 + sin(q.z * 2.2 - t * 0.24) * 1.2) * 0.5 + 0.5;
+          float blobs =
+            sin(q.y * 4.4 - t * 0.28 + cos(q.x * 3.2 + q.z * 2.8) * 1.4) * 0.5 + 0.5;
+          float clingHeight = 1.0 - smoothstep(0.55, 1.48, wp.y + wave * 1.4);
+          float clingStreaks = smoothstep(0.62, 0.86, swirl * 0.55 + blobs * 0.58) * clingHeight * 0.72;
+
+          float combinedFluid = clamp(max(poolMask, clingStreaks), 0.0, 1.0);
+          float waxMask = clamp(
+            poolMask * smoothstep(0.28, 0.72, swirl * 0.62 + blobs * 0.48) +
+            clingStreaks * 0.85,
+            0.0,
+            1.0
+          );
+          float heat = clamp(
+            (1.0 - smoothstep(0.08, 0.85, wp.y)) * 0.78 +
+            blobs * 0.32,
+            0.0,
+            1.0
+          );
+
+          return vec3(combinedFluid, waxMask, heat);
         }`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
         {
-          float by = vBrokenLocalPos.y;
-          float capMask = 1.0 - smoothstep(-2.79, -2.72, by);
-          float neckMask = smoothstep(2.26, 2.33, by);
-          float metalMask = clamp(capMask + neckMask, 0.0, 1.0);
+          vec2 cracks = evalBrokenGlassCracks(vBrokenLocalPos);
+          vec3 lava = evalResidualLava(vBrokenLocalPos, vBrokenWorldPos, uTime);
 
-          float cCracks = shatterCracks(vBrokenLocalPos);
-          float soot = 0.5 + 0.5 * sin(vBrokenLocalPos.x * 5.2 + vBrokenLocalPos.y * 3.7) * cos(vBrokenLocalPos.z * 6.1);
+          vec3 normW = normalize(vBrokenWorldNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+          vec3 viewW = normalize(cameraPosition - vBrokenWorldPos);
+          float fresnel = pow(1.0 - max(dot(normW, viewW), 0.0), 2.5);
 
-          // Brushed weathered titanium end cap & scorched broken neck collar (readable against dark floor)
-          float lathe = 0.5 + 0.5 * sin(by * 42.0);
-          vec3 scorchedMetal = mix(vec3(0.22, 0.27, 0.35), vec3(0.46, 0.52, 0.62), lathe * 0.55 + soot * 0.35);
-          scorchedMetal = mix(scorchedMetal, vec3(0.14, 0.12, 0.11), neckMask * 0.55);
+          // Clean borosilicate glass tint + subtle residual sapphire carrier + intact magenta/coral/amber wax
+          vec3 cleanGlassTint = vec3(0.08, 0.20, 0.36);
+          vec3 sapphireCarrier = vec3(0.06, 0.26, 0.54);
+          vec3 magentaWax = vec3(0.92, 0.18, 0.64);
+          vec3 amberCore = vec3(1.0, 0.52, 0.20);
 
-          // Cracked translucent lab glass + gravity-pooled incandescent lava resting along the lower floor-side
-          float floorPool = 1.0 - smoothstep(0.42, 1.85, vBrokenWorldPos.y + 0.18 * sin(by * 2.2 + uTime * 0.4));
-          vec3 deadGlass = mix(vec3(0.12, 0.20, 0.32), vec3(0.26, 0.36, 0.48), soot * 0.45);
-          vec3 cooledWax = mix(vec3(0.76, 0.14, 0.54), vec3(0.98, 0.42, 0.18), floorPool);
-          vec3 glassCol = mix(deadGlass, cooledWax, floorPool * 0.88);
-          glassCol = mix(glassCol, vec3(0.82, 0.94, 1.0), cCracks * 0.72);
+          vec3 fluidCol = mix(sapphireCarrier, mix(magentaWax, amberCore, lava.z), lava.y);
+          vec3 col = mix(cleanGlassTint, fluidCol, lava.x * 0.92);
 
-          diffuseColor.rgb = mix(glassCol, scorchedMetal, metalMask);
+          // Frosted micro-chipped glass and crisp whitish-cyan shatter fractures
+          col = mix(col, vec3(0.76, 0.90, 0.98), cracks.y * 0.48);
+          col = mix(col, vec3(0.92, 0.97, 1.0), cracks.x * 0.86);
+
+          diffuseColor.rgb = col;
+
+          // Translucent glass alpha: clear on upper faces, stronger on Fresnel rim, cracks, and thick pooled wax
+          float baseGlassAlpha = mix(0.16, 0.62, fresnel);
+          float crackAlpha = cracks.x * 0.76 + cracks.y * 0.32;
+          float fluidAlpha = lava.x * mix(0.58, 0.88, lava.y);
+          diffuseColor.a = clamp(max(baseGlassAlpha, max(crackAlpha, fluidAlpha)), 0.16, 0.94);
         }`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
         {
-          float rby = vBrokenLocalPos.y;
-          float rMetal = clamp((1.0 - smoothstep(-2.79, -2.72, rby)) + smoothstep(2.26, 2.33, rby), 0.0, 1.0);
-          float rCrack = shatterCracks(vBrokenLocalPos);
-          roughnessFactor = mix(0.24 + rCrack * 0.38, 0.48, rMetal);
-        }`
-      )
-      .replace(
-        '#include <metalnessmap_fragment>',
-        `#include <metalnessmap_fragment>
-        {
-          float mby = vBrokenLocalPos.y;
-          float mMetal = clamp((1.0 - smoothstep(-2.79, -2.72, mby)) + smoothstep(2.26, 2.33, mby), 0.0, 1.0);
-          metalnessFactor = mix(0.10, 0.78, mMetal);
+          vec2 rCracks = evalBrokenGlassCracks(vBrokenLocalPos);
+          vec3 rLava = evalResidualLava(vBrokenLocalPos, vBrokenWorldPos, uTime);
+          float glassRough = mix(0.06, 0.16, rLava.x);
+          roughnessFactor = clamp(mix(glassRough, 0.58, max(rCracks.x, rCracks.y * 0.7)), 0.05, 0.72);
         }`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         {
-          float eby = vBrokenLocalPos.y;
-          float eCap = 1.0 - smoothstep(-2.79, -2.72, eby);
-          float eNeck = smoothstep(2.26, 2.33, eby);
-          float eMetal = clamp(eCap + eNeck, 0.0, 1.0);
-          float eGlass = 1.0 - eMetal;
-
-          float flick = brokenFlicker(uTime);
-          float eCracks = shatterCracks(vBrokenLocalPos);
-
-          // Gravity-pooled cooling lava along the bottom side touching the floor
-          float wobble = 0.16 * sin(eby * 2.6 + uTime * 0.75) + 0.09 * cos(vBrokenWorldPos.z * 3.1 - uTime * 0.5);
-          float poolMask = 1.0 - smoothstep(0.45, 1.65, vBrokenWorldPos.y + wobble);
-          float poolCore = 1.0 - smoothstep(0.25, 1.05, vBrokenWorldPos.y + wobble);
+          vec2 eCracks = evalBrokenGlassCracks(vBrokenLocalPos);
+          vec3 eLava = evalResidualLava(vBrokenLocalPos, vBrokenWorldPos, uTime);
 
           vec3 normW = normalize(vBrokenWorldNormal) * (gl_FrontFacing ? 1.0 : -1.0);
           vec3 viewW = normalize(cameraPosition - vBrokenWorldPos);
-          float fresnel = pow(1.0 - max(dot(normW, viewW), 0.0), 3.0);
+          float fresnel = pow(1.0 - max(dot(normW, viewW), 0.0), 2.8);
 
-          // Glowing magenta-coral / amber pooled lava + sparking electric-cyan fracture lines
-          vec3 dyingLava = mix(vec3(0.88, 0.16, 0.56), vec3(1.0, 0.52, 0.16), poolCore);
-          vec3 crackSpark = mix(vec3(0.32, 0.84, 1.0), vec3(1.0, 0.72, 0.26), 0.5 + 0.5 * sin(uTime * 9.0 + eby * 4.0));
+          // Gentle organic thermal breath (matching intact lava lamp palette, no harsh strobe)
+          float breath = 0.84 + 0.16 * sin(uTime * 1.45 + vBrokenLocalPos.y * 0.9);
+          float hotCore = smoothstep(0.42, 0.92, eLava.y * eLava.z);
 
-          vec3 glassEmit =
-            dyingLava * poolMask * (0.95 + 0.75 * flick) +
-            crackSpark * eCracks * (0.55 + 1.25 * flick) +
-            vec3(0.28, 0.68, 0.92) * fresnel * 0.62;
+          vec3 sapphireGlow = vec3(0.05, 0.34, 0.64) * eLava.x * (1.0 - eLava.y * 0.65) * 0.68;
+          vec3 waxOuter = mix(vec3(0.90, 0.15, 0.66), vec3(1.0, 0.34, 0.32), eLava.z);
+          vec3 waxInner = mix(vec3(1.0, 0.48, 0.22), vec3(1.0, 0.82, 0.34), eLava.z);
+          vec3 waxGlow = mix(waxOuter, waxInner, hotCore) * (eLava.y * 1.55 + hotCore * 0.85) * breath;
 
-          // Sputtering broken collar ring + charred sparking rim at snapped neck
-          float brokenRing = exp(-pow((eby + 2.75) * 16.0, 2.0));
-          float neckEmber = smoothstep(2.20, 2.44, eby) * (0.45 + 0.55 * sin(atan(vBrokenLocalPos.z, vBrokenLocalPos.x) * 7.0 + uTime * 4.0));
-          vec3 brokenRimEmit =
-            vec3(0.26, 0.80, 1.0) * brokenRing * (0.45 + 0.85 * flick) +
-            vec3(1.0, 0.52, 0.16) * max(neckEmber, 0.0) * (0.85 + 1.05 * flick);
+          // Subtle internal light-piping along fractured glass edges & crisp icy Fresnel catchlight
+          vec3 crackCatch = mix(vec3(0.45, 0.84, 1.0), vec3(1.0, 0.52, 0.78), eLava.x * 0.55) * eCracks.x * 0.42;
+          vec3 glassRim = vec3(0.28, 0.76, 0.98) * fresnel * 0.52;
 
-          totalEmissiveRadiance += glassEmit * eGlass + brokenRimEmit;
+          totalEmissiveRadiance += sapphireGlow + waxGlow + crackCatch + glassRim;
         }`
       );
   };
 
-  return { material, timeUniform, textures: [] };
+  // Dedicated opaque brushed titanium cap for the "base.005" primitive of "broken lava lamp"
+  const capMaterial = new THREE.MeshPhysicalMaterial({
+    name: 'BrokenLavaLampCapMat',
+    color: new THREE.Color('#202b3d'),
+    emissive: new THREE.Color('#000000'),
+    emissiveIntensity: 1.0,
+    roughness: 0.26,
+    metalness: 0.90,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.25,
+    envMapIntensity: 1.65,
+    side: THREE.FrontSide,
+  });
+
+  capMaterial.userData.timeUniform = timeUniform;
+  capMaterial.customProgramCacheKey = () => 'broken-lava-lamp-cap-v3';
+
+  capMaterial.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vCapLocalPos;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vCapLocalPos = position;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uTime;
+        varying vec3 vCapLocalPos;`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        {
+          float cy = vCapLocalPos.y;
+          float lathe = 0.5 + 0.5 * sin(cy * 46.0);
+          float chromeBand = exp(-pow((cy + 3.28) * 14.0, 2.0));
+          float collarWear = smoothstep(-2.96, -2.76, cy);
+
+          // Same brushed champagne-titanium & chrome as intact lamp, with subtle scuffing near glass joint
+          vec3 metalCol = mix(vec3(0.24, 0.30, 0.40), vec3(0.46, 0.54, 0.66), lathe * 0.62);
+          metalCol = mix(metalCol, vec3(0.76, 0.84, 0.94), chromeBand * 0.88);
+          metalCol = mix(metalCol, vec3(0.14, 0.13, 0.15), collarWear * 0.45);
+          diffuseColor.rgb = metalCol;
+        }`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        {
+          float rLathe = 0.5 + 0.5 * sin(vCapLocalPos.y * 46.0);
+          float rWear = smoothstep(-2.96, -2.76, vCapLocalPos.y);
+          roughnessFactor = 0.22 + rLathe * 0.10 + rWear * 0.16;
+        }`
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          float ey = vCapLocalPos.y;
+          float collarRing = exp(-pow((ey + 2.77) * 18.0, 2.0));
+          float dimPulse = 0.68 + 0.22 * sin(uTime * 1.6);
+          totalEmissiveRadiance += vec3(0.22, 0.78, 0.98) * collarRing * 0.72 * dimPulse;
+        }`
+      );
+  };
+
+  return { material, capMaterial, timeUniform, textures: [] };
 }
 
 /**
@@ -871,16 +1000,16 @@ export function createLavaLampBaseMaterial(): AnimatedPropMaterialHandle {
     color: new THREE.Color('#1c2536'),
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 1.0,
-    roughness: 0.28,
-    metalness: 0.86,
+    roughness: 0.25,
+    metalness: 0.90,
     clearcoat: 0.35,
-    clearcoatRoughness: 0.3,
-    envMapIntensity: 1.6,
+    clearcoatRoughness: 0.26,
+    envMapIntensity: 1.65,
     side: THREE.DoubleSide,
   });
 
   material.userData.timeUniform = timeUniform;
-  material.customProgramCacheKey = () => 'lava-lamp-base-v2';
+  material.customProgramCacheKey = () => 'lava-lamp-base-v3';
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
@@ -911,11 +1040,11 @@ export function createLavaLampBaseMaterial(): AnimatedPropMaterialHandle {
           float cy = vBaseLocalPos.y;
           float lathe = 0.5 + 0.5 * sin(cy * 46.0);
           float chromeBand = exp(-pow((cy - 0.90) * 14.0, 2.0));
-          float socketRecess = 1.0 - smoothstep(0.36, 0.52, cy);
+          float socketRecess = 1.0 - smoothstep(0.36, 0.54, cy);
 
           vec3 bodyCol = mix(vec3(0.24, 0.30, 0.40), vec3(0.46, 0.54, 0.66), lathe * 0.62);
           bodyCol = mix(bodyCol, vec3(0.76, 0.84, 0.94), chromeBand * 0.88);
-          bodyCol = mix(bodyCol, vec3(0.08, 0.06, 0.07), socketRecess * 0.72);
+          bodyCol = mix(bodyCol, vec3(0.09, 0.07, 0.09), socketRecess * 0.72);
           diffuseColor.rgb = bodyCol;
         }`
       )
@@ -925,18 +1054,18 @@ export function createLavaLampBaseMaterial(): AnimatedPropMaterialHandle {
         {
           float ey = vBaseLocalPos.y;
           float r = length(vBaseLocalPos.xz);
-          float flick = clamp(0.45 + 0.25 * sin(uTime * 6.4) + 0.65 * smoothstep(0.65, 0.96, sin(uTime * 17.3) * cos(uTime * 9.7)), 0.25, 1.45);
+          float breath = 0.76 + 0.24 * sin(uTime * 1.8);
 
-          // Exposed heater coil & shorting cyan-amber ring in top socket (y ~ 0.36..0.54)
+          // Residual warm amber-magenta heater coil in the exposed socket (y ~ 0.36..0.54)
           float socketMask = 1.0 - smoothstep(0.36, 0.56, ey);
-          float coilRings = 0.5 + 0.5 * sin(r * 24.0 - uTime * 3.0);
-          vec3 coilGlow = mix(vec3(1.0, 0.50, 0.14), vec3(0.26, 0.80, 1.0), smoothstep(0.42, 0.58, r));
+          float coilRings = 0.5 + 0.5 * sin(r * 22.0 - uTime * 1.4);
+          vec3 coilGlow = mix(vec3(1.0, 0.54, 0.20), vec3(0.88, 0.18, 0.62), smoothstep(0.32, 0.68, r));
 
-          // Glowing status seam near pedestal waist
-          float statusRing = exp(-pow((ey - 0.90) * 20.0, 2.0));
+          // Subtle cyan LED status seam matching intact lamp collar
+          float statusRing = exp(-pow((ey - 0.90) * 18.0, 2.0));
 
-          totalEmissiveRadiance += coilGlow * socketMask * (0.75 + 0.95 * coilRings) * flick * 1.55;
-          totalEmissiveRadiance += vec3(1.0, 0.58, 0.16) * statusRing * (0.45 + 0.55 * flick);
+          totalEmissiveRadiance += coilGlow * socketMask * (0.55 + 0.65 * coilRings) * breath * 1.15;
+          totalEmissiveRadiance += vec3(0.22, 0.78, 0.98) * statusRing * 0.85 * breath;
         }`
       );
   };
