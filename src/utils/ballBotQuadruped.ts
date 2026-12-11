@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createBallBotRaceQuadrupedMaterials } from './ballBotRaceTexture';
 
 export interface QuadrupedLegRig {
   id: 'FL' | 'FR' | 'BL' | 'BR';
@@ -348,50 +349,14 @@ export function buildBallBotQuadrupedRig(
 
   const { worldPositions, worldNormals, uvs, components, globalMinY } = extracted;
 
-  const hullMat = new THREE.MeshStandardMaterial({
-    color: 0xc2cedd,
-    metalness: 0.62,
-    roughness: 0.28,
-    envMapIntensity: 1.75,
-    side: THREE.DoubleSide,
-  });
-  const strutMat = new THREE.MeshStandardMaterial({
-    color: 0xb2c0d2,
-    metalness: 0.56,
-    roughness: 0.34,
-    envMapIntensity: 1.55,
-    side: THREE.DoubleSide,
-  });
-  const jointMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    metalness: 0.72,
-    roughness: 0.32,
-    envMapIntensity: 1.35,
-    side: THREE.DoubleSide,
-  });
-  const clawMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    metalness: 0.35,
-    roughness: 0.65,
-    envMapIntensity: 1.1,
-    side: THREE.DoubleSide,
-  });
-  const eyeBezelMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    metalness: 0.78,
-    roughness: 0.24,
-    envMapIntensity: 1.4,
-    side: THREE.DoubleSide,
-  });
-  const eyeLensMat = new THREE.MeshStandardMaterial({
-    color: 0x7dd3fc,
-    emissive: 0x0ea5e9,
-    emissiveIntensity: 1.45,
-    metalness: 0.2,
-    roughness: 0.14,
-    envMapIntensity: 1.8,
-    side: THREE.DoubleSide,
-  });
+  const {
+    hullMat,
+    strutMat,
+    jointMat,
+    clawMat,
+    eyeBezelMat,
+    eyeLensMat,
+  } = createBallBotRaceQuadrupedMaterials();
 
   const createdGeometries: THREE.BufferGeometry[] = [];
   const createdMaterials: THREE.Material[] = [
@@ -441,13 +406,13 @@ export function buildBallBotQuadrupedRig(
 
   let domeHalfRadiusRaw = 19.5;
   for (const comp of components) {
-    if (Math.abs(comp.cx) < 5.0 && Math.abs(comp.cz) < 25.0) {
-      if (comp.cz > 10.0) {
-        eyeComps.push(comp);
-      } else {
-        bodyDomeComps.push(comp);
-        domeHalfRadiusRaw = Math.max(domeHalfRadiusRaw, Math.max(Math.abs(comp.maxX), Math.abs(comp.minX)));
-      }
+    // All 27 pieces of the upper hemisphere dome shell sit at y in [5.9, 25.4] (minY >= 5.75),
+    // including the 4 quadrant caps at cx = +/-9.8, cz = +/-9.8. Keep the entire top shell rigid on bodyGroup.
+    if (comp.minY >= 5.75) {
+      bodyDomeComps.push(comp);
+      domeHalfRadiusRaw = Math.max(domeHalfRadiusRaw, Math.max(Math.abs(comp.maxX), Math.abs(comp.minX)));
+    } else if (Math.abs(comp.cx) < 5.0 && comp.cz > 15.0) {
+      eyeComps.push(comp);
     } else {
       const qId: 'FL' | 'FR' | 'BL' | 'BR' =
         comp.cx >= 0
@@ -713,7 +678,7 @@ export function buildBallBotQuadrupedRig(
 
   const update = (
     delta: number,
-    elapsedTime: number,
+    _elapsedTime: number,
     velX: number,
     velZ: number,
     aimYaw: number,
@@ -724,11 +689,8 @@ export function buildBallBotQuadrupedRig(
     const dt = Math.min(Math.max(delta, 0.001), 0.05);
     const speed = Math.hypot(velX, velZ);
 
-    if (!wasGrounded && isGrounded) {
-      landCompress = 1.0;
-    }
+    void landCompress;
     wasGrounded = isGrounded;
-    landCompress = THREE.MathUtils.damp(landCompress, 0, 9.5, dt);
 
     const moving = speed > 0.25 && isGrounded;
     const targetWalkBlend = moving ? Math.min(1, speed / 5.2) : 0;
@@ -762,14 +724,9 @@ export function buildBallBotQuadrupedRig(
       walkCycle += dt * cadence * cycleDir;
     }
 
-    const strideBob = Math.abs(Math.sin(walkCycle)) * 0.11 * walkBlend;
-    const idleBreath = Math.sin(elapsedTime * 2.3) * 0.03 * (1 - walkBlend) * (1 - airBlend);
-    const landingDip = -landCompress * 0.14;
-    bodyGroup.position.y = restBodyY + strideBob + idleBreath + landingDip;
-
-    const pitchLean = 0.075 * cycleDir * walkBlend - 0.12 * airBlend;
-    const strideRoll = Math.sin(walkCycle) * 0.055 * walkBlend;
-    bodyGroup.rotation.set(pitchLean, 0, strideRoll);
+    // Keep the top dome shell rock-steady and level while the 4 legs stride underneath
+    bodyGroup.position.y = restBodyY;
+    bodyGroup.rotation.set(0, 0, 0);
 
     for (let i = 0; i < legs.length; i++) {
       const leg = legs[i];
@@ -781,16 +738,14 @@ export function buildBallBotQuadrupedRig(
 
       const strideYaw = swingSin * 0.34 * walkBlend;
       const walkLift = liftCurve * 0.42 * walkBlend;
-      const stanceDip = Math.max(0, -Math.cos(phase)) * 0.06 * walkBlend + landCompress * 0.18;
-      const idleMicro = Math.sin(elapsedTime * 2.3 + leg.phaseOffset * 0.5) * 0.018 * (1 - walkBlend);
 
-      const totalHipLift = walkLift - stanceDip * 0.4 + airBlend * 0.36 + idleMicro;
+      const totalHipLift = walkLift + airBlend * 0.36;
 
       leg.hipPivot.rotation.y = -leg.signX * strideYaw;
       leg.hipPivot.rotation.z = leg.signX * totalHipLift * 0.72;
       leg.hipPivot.rotation.x = -leg.signZ * totalHipLift * 0.72;
 
-      const kneeTuck = walkLift * 0.82 + airBlend * 0.55 - stanceDip * 0.5;
+      const kneeTuck = walkLift * 0.82 + airBlend * 0.55;
       const kneeReach = swingSin * 0.12 * walkBlend;
       const kneeBend = -kneeTuck + kneeReach;
 

@@ -455,10 +455,13 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
   const teleporterPos = new THREE.Vector3(21.53, -0.21, -26.76);
   let teleporterHalfX = 1.25;
   let teleporterHalfZ = 1.25;
-  const trackSpawnPos = new THREE.Vector3(-27.21, -8.32, -40.86);
-  const archCrossX = -28.2;
-  const archMinZ = -48.5;
-  const archMaxZ = -30.0;
+  const trackSpawnPos = new THREE.Vector3(-20.44, -2.65, -39.70);
+  let archCrossX = 0.0;
+  let archMinZ = -48.5;
+  let archMaxZ = -30.0;
+  let archMinY = -12.0;
+  let archMaxY = 6.0;
+  const trackWorldBox = new THREE.Box3();
 
   const tmpBox = new THREE.Box3();
   const tmpCenter = new THREE.Vector3();
@@ -474,6 +477,18 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     } else if (lower === 'race spawn' || lower === 'race_spawn' || lower === 'race-spawn') {
       obj.getWorldPosition(trackSpawnPos);
       obj.visible = false;
+    } else if (lower === 'ball_vehicle_reference') {
+      obj.visible = false;
+    } else if (lower === 'start_finish_arch') {
+      tmpBox.setFromObject(obj);
+      if (!tmpBox.isEmpty()) {
+        tmpBox.getCenter(tmpCenter);
+        archCrossX = tmpCenter.x;
+        archMinZ = tmpBox.min.z - 2.5;
+        archMaxZ = tmpBox.max.z + 2.5;
+        archMinY = tmpBox.min.y - 3.0;
+        archMaxY = tmpBox.max.y + 4.0;
+      }
     } else if (lower.startsWith('bumper_') && !lower.includes('pillars')) {
       tmpBox.setFromObject(obj);
       if (!tmpBox.isEmpty()) {
@@ -570,6 +585,7 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
       }
     } else if (lower === 'track_surface') {
       trackSurfaceMesh = obj;
+      trackWorldBox.setFromObject(obj);
       if (obj.material && !Array.isArray(obj.material) && obj.material instanceof THREE.MeshStandardMaterial) {
         obj.material.side = THREE.DoubleSide;
         obj.material.envMapIntensity = 1.15;
@@ -661,8 +677,22 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
   stagingLight.position.set(11.0, 7.2, -22.0);
   roomRoot.add(stagingLight);
 
+  const trackCenter = new THREE.Vector3(0, -4.26, -67.24);
+  const trackSpan = new THREE.Vector3(116, 4, 64);
+  if (!trackWorldBox.isEmpty()) {
+    trackWorldBox.getCenter(trackCenter);
+    trackWorldBox.getSize(trackSpan);
+  }
+  const eastCheckpointX = trackCenter.x + trackSpan.x * 0.25;
+  const northCheckpointZ = trackCenter.z - trackSpan.z * 0.22;
+  const fallRespawnY = (!trackWorldBox.isEmpty() ? trackWorldBox.min.y : -9.0) - 12.0;
+
   const trackLight = new THREE.PointLight(0xe0f2fe, 6.2, 260, 0.7);
-  trackLight.position.set(5.0, 22.0, -76.0);
+  trackLight.position.set(
+    trackCenter.x,
+    (!trackWorldBox.isEmpty() ? trackWorldBox.max.y : -4.0) + 28.0,
+    trackCenter.z
+  );
   roomRoot.add(trackLight);
 
   // Build O(1) Spatial Grid for Track_Surface upward-facing triangles
@@ -683,6 +713,13 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(posAttr.count / 3);
     const mw = mesh.matrixWorld;
 
+    // Auto-detect road deck orientation: some Blender exports have inverted triangle winding
+    // where the top driving surface has nrm.y < -0.25 and the underside of the slab has nrm.y > 0.25.
+    const posYTris: TriSample[] = [];
+    const negYTris: TriSample[] = [];
+    let posYSum = 0;
+    let negYSum = 0;
+
     for (let t = 0; t < triCount; t++) {
       const i0 = idxAttr ? idxAttr.getX(t * 3) : t * 3;
       const i1 = idxAttr ? idxAttr.getX(t * 3 + 1) : t * 3 + 1;
@@ -699,9 +736,10 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
       if (len < 1e-5) continue;
       nrm.divideScalar(len);
 
-      // Keep top road deck triangles only (upward normal; ignores underside of road slab!)
-      if (nrm.y < 0.25) continue;
+      if (Math.abs(nrm.y) < 0.25) continue;
 
+      const avgY = (v0.y + v1.y + v2.y) / 3;
+      const flip = nrm.y < 0 ? -1 : 1;
       const sample: TriSample = {
         ax: v0.x,
         ay: v0.y,
@@ -712,17 +750,32 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
         cx: v2.x,
         cy: v2.y,
         cz: v2.z,
-        nx: nrm.x,
-        ny: nrm.y,
-        nz: nrm.z,
+        nx: nrm.x * flip,
+        ny: nrm.y * flip,
+        nz: nrm.z * flip,
         minY: Math.min(v0.y, v1.y, v2.y),
         maxY: Math.max(v0.y, v1.y, v2.y),
       };
 
-      const minCX = Math.floor(Math.min(v0.x, v1.x, v2.x) / CELL_SIZE);
-      const maxCX = Math.floor(Math.max(v0.x, v1.x, v2.x) / CELL_SIZE);
-      const minCZ = Math.floor(Math.min(v0.z, v1.z, v2.z) / CELL_SIZE);
-      const maxCZ = Math.floor(Math.max(v0.z, v1.z, v2.z) / CELL_SIZE);
+      if (nrm.y > 0) {
+        posYTris.push(sample);
+        posYSum += avgY;
+      } else {
+        negYTris.push(sample);
+        negYSum += avgY;
+      }
+    }
+
+    const posAvgY = posYTris.length > 0 ? posYSum / posYTris.length : -Infinity;
+    const negAvgY = negYTris.length > 0 ? negYSum / negYTris.length : -Infinity;
+    const topDeckTris = negAvgY > posAvgY ? negYTris : posYTris;
+
+    for (let i = 0; i < topDeckTris.length; i++) {
+      const sample = topDeckTris[i];
+      const minCX = Math.floor(Math.min(sample.ax, sample.bx, sample.cx) / CELL_SIZE);
+      const maxCX = Math.floor(Math.max(sample.ax, sample.bx, sample.cx) / CELL_SIZE);
+      const minCZ = Math.floor(Math.min(sample.az, sample.bz, sample.cz) / CELL_SIZE);
+      const maxCZ = Math.floor(Math.max(sample.az, sample.bz, sample.cz) / CELL_SIZE);
       for (let cx = minCX; cx <= maxCX; cx++) {
         for (let cz = minCZ; cz <= maxCZ; cz++) {
           const k = cellKey(cx, cz);
@@ -867,13 +920,14 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     return { hit: false, y: refY, normal: _surfaceOutNormal.set(0, 1, 0) };
   };
 
-  // Resolve initial exact ground height at track spawn
+  // Resolve initial exact ground height at track spawn (accounting for slope tangent lift)
   const ballRadius = 1.05;
   const initTrackHit = sampleTrackSurface(trackSpawnPos.x, trackSpawnPos.z, trackSpawnPos.y);
   if (initTrackHit.hit) {
-    trackSpawnPos.y = initTrackHit.y + ballRadius;
+    const initLift = ballRadius / Math.max(0.55, initTrackHit.normal.y);
+    trackSpawnPos.y = initTrackHit.y + initLift;
   } else {
-    trackSpawnPos.y = -8.32 + ballRadius;
+    trackSpawnPos.y = -8.25 + ballRadius;
   }
   const trackSpawnYaw = Math.PI / 2; // Facing +X down the start straight toward Bumper_1 & Boost_Pad_1
   const stagingSpawnPos = new THREE.Vector3(10.5, stagingFloorY + ballRadius, -21.2);
@@ -1078,7 +1132,9 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
         // RACE TRACK (`RaceCourse_Root`) physics
         const surf = sampleTrackSurface(pos.x, pos.z, pos.y - ballRadius);
         if (surf.hit) {
-          const targetCenterY = surf.y + ballRadius;
+          // Exact tangent clearance on hills & banked curves (R / cos(slope)) so the sphere never clips into the road
+          const slopeLift = ballRadius / Math.max(0.55, surf.normal.y);
+          const targetCenterY = surf.y + slopeLift;
           if (pos.y <= targetCenterY + 0.35 && vel.y <= 3.5) {
             pos.y = targetCenterY;
             vel.y = 0;
@@ -1089,7 +1145,7 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
             vel.x += surf.normal.x * 11.5 * subDt;
             vel.z += surf.normal.z * 11.5 * subDt;
           }
-        } else if (pos.y < -22.0) {
+        } else if (pos.y < fallRespawnY) {
           // Safety auto-respawn onto last safe track position if knocked off
           pos.copy(lastSafePos);
           vel.set(0, 0, 0);
@@ -1210,8 +1266,8 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
         }
       }
 
-      if (pos.x > 45.0) passedEastCheckpoint = true;
-      if (pos.z < -95.0) passedNorthCheckpoint = true;
+      if (pos.x > eastCheckpointX) passedEastCheckpoint = true;
+      if (pos.z < northCheckpointZ) passedNorthCheckpoint = true;
 
       // Cross Start_Finish_Arch heading +X after passing both circuit checkpoints
       if (
@@ -1221,8 +1277,8 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
         pos.x >= archCrossX &&
         pos.z >= archMinZ &&
         pos.z <= archMaxZ &&
-        pos.y > -12.0 &&
-        pos.y < 4.0
+        pos.y > archMinY &&
+        pos.y < archMaxY
       ) {
         const finishedTime = currentLapSec;
         const isBest = bestLapSec === null || finishedTime < bestLapSec;

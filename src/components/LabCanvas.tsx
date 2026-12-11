@@ -43,6 +43,7 @@ import {
 } from '../utils/labGamification3D';
 import type { DataSlateScreenController } from '../utils/dataSlateTextures';
 import { buildBallBotQuadrupedRig, BallBotQuadrupedRig } from '../utils/ballBotQuadruped';
+import { createBallBotRaceSphereMaterial } from '../utils/ballBotRaceTexture';
 import { applyDoorTouchScreenTexture, DoorTouchScreenController } from '../utils/doorTouchScreen';
 import { createCautionScreenAssembly, CautionScreenAssembly } from '../utils/cautionScreen';
 import {
@@ -84,8 +85,10 @@ import {
 import {
   TrainingRoomController,
   TrashCollectionController,
+  WaterBotScoreboardController,
   prepareTrainingRoom,
   prepareTrashCollectionRoom,
+  createWaterBotScoreboardController,
 } from '../utils/roomInteractions';
 import {
   rigWateringBotRotors,
@@ -102,6 +105,10 @@ import {
   prepareRacingRoom,
   RacingRoomController,
 } from '../utils/racingRoom';
+import {
+  createWindowLoadingScreenController,
+  WindowLoadingScreenController,
+} from '../utils/windowLoadingScreen';
 
 function isObjectEffectivelyVisible(obj: THREE.Object3D | null): boolean {
   let curr: THREE.Object3D | null = obj;
@@ -563,6 +570,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   onUnitCalibratedRef.current = onUnitCalibrated;
   const deskCenterZRef = useRef<number>(-0.551);
   const roomRegistryRef = useRef<Map<string, THREE.Object3D>>(new Map());
+  const waterRangeScoreboardCtrlRef = useRef<WaterBotScoreboardController | null>(null);
+  const waterRangeKnockdownsRef = useRef<number>(0);
   const selectedTargetIdRef = useRef<string | null>(null);
   const selectedTargetLabelRef = useRef<string | null>(null);
   const activeRoomIdRef = useRef<string | null>(null);
@@ -641,6 +650,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const minotaurIsSprintingRef = useRef<boolean>(false);
   const trainingRoomCtrlRef = useRef<TrainingRoomController | null>(null);
   const trashCollectionCtrlRef = useRef<TrashCollectionController | null>(null);
+  const trashRoomLoadingRef = useRef<boolean>(false);
+  const trashRoomReadyCallbacksRef = useRef<Array<() => void>>([]);
+  const roomSpawnerWorldPosRef = useRef<THREE.Vector3>(new THREE.Vector3(10.11, 0.26, -13.73));
+  const trashAimCamDirRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, -1));
+  const trashAimTargetRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const trashAimMouthRef = useRef<THREE.Vector3>(new THREE.Vector3());
+  const trashForwardTmpRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, -1));
+  const trashSpitAimTmpRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, -1));
   const racingRoomCtrlRef = useRef<RacingRoomController | null>(null);
   const racingRoomLoadingRef = useRef<boolean>(false);
   const racingRoomReadyCallbacksRef = useRef<Array<() => void>>([]);
@@ -673,6 +690,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const doorTouchScreenControllerRef = useRef<DoorTouchScreenController | null>(null);
   const cautionScreenRef = useRef<CautionScreenAssembly | null>(null);
   const underConstructionSignRef = useRef<UnderConstructionSignAssembly | null>(null);
+  const windowLoadingScreenRef = useRef<WindowLoadingScreenController | null>(null);
   const cautionDismissedRef = useRef<boolean>(false);
   const cautionDismissProgressRef = useRef<number>(0);
   const nearPedestalRef = useRef<boolean>(false);
@@ -880,6 +898,26 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       raceBoosts,
       minotaurEnemyDefeated,
     });
+
+    if (waterRangeScoreboardCtrlRef.current) {
+      const targets: Array<{ label: string; hpRatio: number; knocked: boolean }> = [];
+      let idx = 1;
+      dummyStatesRef.current.forEach((st) => {
+        targets.push({
+          label: `BLANCO ${idx++}`,
+          hpRatio: st.maxHp > 0 ? Math.max(0, Math.min(1, st.hp / st.maxHp)) : 1,
+          knocked: st.knocked,
+        });
+      });
+      waterRangeScoreboardCtrlRef.current.update({
+        targets,
+        dummiesDown,
+        totalDummies: totalDummies || 3,
+        totalKnockdowns: waterRangeKnockdownsRef.current,
+        attackMode: botAttackModeRef.current,
+        certified: Boolean(certificationStateRef.current.units['watering-bot']?.certified),
+      });
+    }
   }, []);
 
   const applyDamageToDummy = useCallback(
@@ -892,6 +930,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (st.hp <= 0) {
         st.knocked = true;
         st.downTimer = 0;
+        waterRangeKnockdownsRef.current += 1;
         sound.playDummyKnockdown();
         notifyPilotState();
         onObjectSelectedRef.current?.(
@@ -900,6 +939,26 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             ? 'El blanco central recibió daño suficiente y se dobló hacia arriba (volverá en 5s).'
             : 'El blanco lateral recibió daño suficiente y se dobló hacia abajo (volverá en 5s).'
         );
+      } else if (waterRangeScoreboardCtrlRef.current) {
+        const targets: Array<{ label: string; hpRatio: number; knocked: boolean }> = [];
+        let downNow = 0;
+        let idx = 1;
+        dummyStatesRef.current.forEach((d) => {
+          if (d.knocked) downNow++;
+          targets.push({
+            label: `BLANCO ${idx++}`,
+            hpRatio: d.maxHp > 0 ? Math.max(0, Math.min(1, d.hp / d.maxHp)) : 1,
+            knocked: d.knocked,
+          });
+        });
+        waterRangeScoreboardCtrlRef.current.update({
+          targets,
+          dummiesDown: downNow,
+          totalDummies: dummyStatesRef.current.size || 3,
+          totalKnockdowns: waterRangeKnockdownsRef.current,
+          attackMode: botAttackModeRef.current,
+          certified: Boolean(certificationStateRef.current.units['watering-bot']?.certified),
+        });
       }
     },
     [notifyPilotState]
@@ -995,20 +1054,58 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     }
     const yaw = roomBotYawRef.current;
     const pitch = roomBotPitchRef.current;
-    const aimDir = new THREE.Vector3(
+    const fallbackAimDir = new THREE.Vector3(
       Math.sin(yaw) * Math.cos(pitch),
       Math.sin(pitch),
       Math.cos(yaw) * Math.cos(pitch)
     ).normalize();
 
+    roomBotGroupRef.current.updateMatrixWorld(true);
+    const nozzleMarker = roomBotGroupRef.current.userData?.nozzleMarker as THREE.Object3D | undefined;
+    const spawnPos = new THREE.Vector3();
+    if (nozzleMarker) {
+      nozzleMarker.getWorldPosition(spawnPos);
+    } else {
+      spawnPos.copy(roomBotPosRef.current).addScaledVector(fallbackAimDir, 1.15);
+      spawnPos.y -= 0.42;
+    }
+
+    // Converge balloon aim from the nozzle tip onto the exact camera crosshair target
+    const targetPoint = spawnPos.clone().addScaledVector(fallbackAimDir, 24.0);
+    const cam = cameraRef.current;
+    if (cam) {
+      const camDir = new THREE.Vector3();
+      cam.getWorldDirection(camDir);
+      const aimRay = new THREE.Raycaster(cam.position, camDir, 1.5, 55);
+      const visibleDummies = dummyHitMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
+      const roomWalls = roomColliderMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
+      const dHit = visibleDummies.length > 0 ? aimRay.intersectObjects(visibleDummies, false)[0] : undefined;
+      const wHit = roomWalls.length > 0 ? aimRay.intersectObjects(roomWalls, false)[0] : undefined;
+      let hitDist = 26.0;
+      if (dHit && (!wHit || dHit.distance <= wHit.distance)) {
+        hitDist = Math.max(4.0, dHit.distance);
+      } else if (wHit) {
+        hitDist = Math.max(4.0, wHit.distance);
+      }
+      targetPoint.copy(cam.position).addScaledVector(camDir, hitDist);
+    }
+
+    const toTarget = targetPoint.clone().sub(spawnPos);
+    const targetDist = Math.max(2.0, toTarget.length());
+    const launchSpeed = 30.0;
+    const flightTime = Math.min(0.95, targetDist / launchSpeed);
+    const aimDir = toTarget.normalize();
+    if (aimDir.dot(fallbackAimDir) < 0.15) {
+      aimDir.copy(fallbackAimDir);
+    }
+
     const balloonGroup = createWaterBalloonMesh();
-    const spawnPos = roomBotPosRef.current.clone().addScaledVector(aimDir, 1.15);
-    spawnPos.y -= 0.04;
     balloonGroup.position.copy(spawnPos);
     sceneRef.current.add(balloonGroup);
 
-    const velocity = aimDir.clone().multiplyScalar(29.0);
-    velocity.y += 3.6;
+    const velocity = aimDir.clone().multiplyScalar(launchSpeed);
+    // Gentle gravity lead so the balloon arcs from the spout onto the crosshair
+    velocity.y += 0.5 * 13.5 * flightTime * 0.65;
 
     activeBalloonsRef.current.push({
       group: balloonGroup,
@@ -1200,6 +1297,63 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     return spawned;
   }, [notifyPilotState]);
 
+  // Compute Trash-Man spit direction converged from mouth onto the exact camera crosshair point inside trash collection
+  const computeTrashSpitAimDir = useCallback((outDir: THREE.Vector3): THREE.Vector3 => {
+    const yaw = roomBotYawRef.current;
+    const pitch = roomBotPitchRef.current;
+    const fallbackX = Math.sin(yaw) * Math.cos(pitch);
+    const fallbackY = Math.sin(pitch);
+    const fallbackZ = Math.cos(yaw) * Math.cos(pitch);
+    outDir.set(fallbackX, fallbackY, fallbackZ).normalize();
+
+    const cam = cameraRef.current;
+    const ctrl = trashCollectionCtrlRef.current;
+    if (!cam || !ctrl) return outDir;
+
+    const camDir = trashAimCamDirRef.current;
+    cam.getWorldDirection(camDir);
+
+    // Analytical ray-box exit distance against the recycling bay envelope (0 raycaster cost)
+    const b = ctrl.bounds;
+    const minX = b.minX - 1.6;
+    const maxX = b.maxX + 1.6;
+    const minY = ctrl.floorY;
+    const maxY = ctrl.floorY + 9.1;
+    const minZ = b.minZ - 2.2;
+    const maxZ = b.maxZ + 1.8;
+
+    let hitDist = 34.0;
+    const testAxis = (orig: number, dir: number, lo: number, hi: number) => {
+      if (Math.abs(dir) < 1e-4) return;
+      const t = dir > 0 ? (hi - orig) / dir : (lo - orig) / dir;
+      if (t > 2.5 && t < hitDist) {
+        hitDist = t;
+      }
+    };
+    testAxis(cam.position.x, camDir.x, minX, maxX);
+    testAxis(cam.position.y, camDir.y, minY, maxY);
+    testAxis(cam.position.z, camDir.z, minZ, maxZ);
+    hitDist = THREE.MathUtils.clamp(hitDist, 6.0, 48.0);
+
+    const targetPt = trashAimTargetRef.current.copy(cam.position).addScaledVector(camDir, hitDist);
+    const mouthPos = trashAimMouthRef.current.set(
+      roomBotPosRef.current.x,
+      roomBotPosRef.current.y + 2.85,
+      roomBotPosRef.current.z
+    );
+
+    const aimVec = outDir.subVectors(targetPt, mouthPos);
+    if (aimVec.lengthSq() < 0.01) {
+      outDir.copy(camDir);
+    } else {
+      aimVec.normalize();
+      if (aimVec.dot(camDir) < 0.35) {
+        outDir.copy(camDir);
+      }
+    }
+    return outDir;
+  }, []);
+
   const triggerTrashManAction = useCallback(
     (isSpit: boolean) => {
       if (
@@ -1212,21 +1366,16 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       }
 
       const yaw = roomBotYawRef.current;
-      const pitch = roomBotPitchRef.current;
 
       if (isSpit) {
-        // Spit a stored scrap charge forward along 3D aim direction
-        const aimDir = new THREE.Vector3(
-          Math.sin(yaw) * Math.cos(pitch),
-          Math.sin(pitch),
-          Math.cos(yaw) * Math.cos(pitch)
-        ).normalize();
+        // Spit a stored scrap charge aligned with the camera crosshair
+        const aimDir = computeTrashSpitAimDir(trashSpitAimTmpRef.current);
         const res = trashCollectionCtrlRef.current.spitScrapCube(roomBotPosRef.current, aimDir);
         if (res.spat) {
           roomUnitActionKindRef.current = 'secondary';
           trashActionDurationRef.current = 0.44;
           roomUnitActionTimerRef.current = 0.44;
-          roomUnitActionCooldownRef.current = 0.28;
+          roomUnitActionCooldownRef.current = 0.26;
           sound.playBalloonThrow();
           notifyPilotState();
           onObjectSelectedRef.current?.(
@@ -1245,16 +1394,16 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       }
 
       // Eat the closest trash object in front of Trash-Man to gain +1 scrap charge
-      const forward = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)).normalize();
+      const forward = trashForwardTmpRef.current.set(Math.sin(yaw), 0, Math.cos(yaw)).normalize();
       roomUnitActionKindRef.current = 'primary';
       trashActionDurationRef.current = 0.48;
       roomUnitActionTimerRef.current = 0.48;
-      roomUnitActionCooldownRef.current = 0.26;
+      roomUnitActionCooldownRef.current = 0.24;
 
       const eatRes = trashCollectionCtrlRef.current.eatNearbyTrash(
         roomBotPosRef.current,
         forward,
-        7.8
+        8.2
       );
       if (eatRes.ate) {
         targetsHitRef.current += 1;
@@ -1268,7 +1417,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         sound.playRailHum('right');
       }
     },
-    [notifyPilotState]
+    [computeTrashSpitAimDir, notifyPilotState]
   );
 
   const syncRoomAndDroneVisibility = useCallback(() => {
@@ -1297,6 +1446,31 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       underConstructionSignRef.current.group.visible = shouldShowUnderConstruction;
       if (shouldShowUnderConstruction) {
         underConstructionSignRef.current.setModelLabel(selectedTargetLabelRef.current);
+      }
+    }
+
+    if (windowLoadingScreenRef.current) {
+      const hasSelectedWithoutRoom = Boolean(selectedTargetIdRef.current && !activeRoom);
+      const activeRoomLoaded = Boolean(activeRoom && roomRegistryRef.current.has(activeRoom));
+      if (!activeRoom && !hasSelectedWithoutRoom) {
+        windowLoadingScreenRef.current.setState({
+          visible: true,
+          mode: 'standby',
+          roomLabel: null,
+        });
+      } else if (activeRoom && !activeRoomLoaded) {
+        const mappedLabel =
+          (selectedTargetIdRef.current && MODEL_TO_ROOM_MAP[selectedTargetIdRef.current]?.roomLabel) ||
+          activeRoom;
+        windowLoadingScreenRef.current.setState({
+          visible: true,
+          mode: 'loading',
+          roomLabel: mappedLabel,
+        });
+      } else {
+        windowLoadingScreenRef.current.setState({
+          visible: false,
+        });
       }
     }
 
@@ -1371,6 +1545,16 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       roomBotGroupRef.current = null;
     }
     if (roomBotWaterJetRef.current) {
+      if (roomBotWaterJetRef.current.group.parent) {
+        roomBotWaterJetRef.current.group.parent.remove(roomBotWaterJetRef.current.group);
+      }
+      roomBotWaterJetRef.current.group.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+          else obj.material?.dispose();
+        }
+      });
       roomBotWaterJetRef.current.coreTex.dispose();
       roomBotWaterJetRef.current.outerTex.dispose();
       roomBotWaterJetRef.current.mistTex.dispose();
@@ -1592,15 +1776,87 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   );
 
   const createPreparedWateringBotInstance = useCallback((template: THREE.Group, name: string): THREE.Group => {
-    const instance = template.clone(true);
+    const instance = new THREE.Group();
     instance.name = name;
-    // Scale down from raw 20.59m wingspan to ~5.35m x 1.12m x 2.27m so it fits within pulli yoke & clears tubes/walls
-    instance.scale.setScalar(0.26);
 
-    const modelAnchor = instance.getObjectByName('model');
+    const inner = template.clone(true);
+    inner.name = `${name}_inner`;
+    const modelAnchor = inner.getObjectByName('model');
     if (modelAnchor) {
       modelAnchor.visible = false;
     }
+
+    // Center the raw GLB geometry cleanly at (0, 0, 0) so the pivot sits at the bot's body center
+    // (fixes updated watering bot.glb whose root node is authored ~13.3 units above origin)
+    inner.position.set(0, 0, 0);
+    inner.rotation.set(0, 0, 0);
+    inner.scale.set(1, 1, 1);
+    inner.updateMatrixWorld(true);
+    const rawBox = new THREE.Box3();
+    inner.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.visible) {
+        rawBox.expandByObject(obj);
+      }
+    });
+    const rawCenter = new THREE.Vector3();
+    if (!rawBox.isEmpty()) {
+      rawBox.getCenter(rawCenter);
+      inner.position.set(-rawCenter.x, -rawCenter.y, -rawCenter.z);
+    }
+    instance.add(inner);
+
+    // Dynamically detect the front-most watering spout tip in centered unscaled instance coordinates
+    instance.updateMatrixWorld(true);
+    const invInstanceMat = instance.matrixWorld.clone().invert();
+    let maxNozzleZ = -Infinity;
+    const tmpVert = new THREE.Vector3();
+    const meshToInst = new THREE.Matrix4();
+    inner.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.geometry) return;
+      const posAttr = obj.geometry.getAttribute('position');
+      if (!posAttr) return;
+      meshToInst.multiplyMatrices(invInstanceMat, obj.matrixWorld);
+      for (let i = 0; i < posAttr.count; i++) {
+        tmpVert.fromBufferAttribute(posAttr, i).applyMatrix4(meshToInst);
+        if (tmpVert.z > maxNozzleZ) maxNozzleZ = tmpVert.z;
+      }
+    });
+
+    const nozzleLocal = new THREE.Vector3(0, -1.65, 4.35);
+    if (Number.isFinite(maxNozzleZ)) {
+      let sumX = 0;
+      let sumY = 0;
+      let sumZ = 0;
+      let count = 0;
+      inner.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.geometry) return;
+        const posAttr = obj.geometry.getAttribute('position');
+        if (!posAttr) return;
+        meshToInst.multiplyMatrices(invInstanceMat, obj.matrixWorld);
+        for (let i = 0; i < posAttr.count; i++) {
+          tmpVert.fromBufferAttribute(posAttr, i).applyMatrix4(meshToInst);
+          if (tmpVert.z >= maxNozzleZ - 0.35) {
+            sumX += tmpVert.x;
+            sumY += tmpVert.y;
+            sumZ += tmpVert.z;
+            count++;
+          }
+        }
+      });
+      if (count > 0) {
+        nozzleLocal.set(sumX / count, sumY / count, sumZ / count + 0.12);
+      }
+    }
+
+    const nozzleMarker = new THREE.Object3D();
+    nozzleMarker.name = `${name}_nozzle_marker`;
+    nozzleMarker.position.copy(nozzleLocal);
+    instance.add(nozzleMarker);
+    instance.userData.nozzleMarker = nozzleMarker;
+    instance.userData.nozzleLocalPos = nozzleLocal.clone();
+
+    // Scale down from raw 20.59m wingspan to ~5.35m x 1.12m x 2.27m so it fits within pulli yoke & clears tubes/walls
+    instance.scale.setScalar(0.26);
 
     const tuneMaterial = (origMat: THREE.Material): THREE.Material => {
       const m = origMat.clone();
@@ -1903,16 +2159,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     cloned.position.set(0, 0, 0);
     cloned.rotation.set(0, 0, 0);
 
-    const tuneBallBotMaterial = (origMat: THREE.Material): THREE.Material => {
-      const m = origMat.clone();
-      m.side = THREE.DoubleSide;
-      if (m instanceof THREE.MeshStandardMaterial) {
-        m.color.setHex(0xc2cedd);
-        m.metalness = 0.58;
-        m.roughness = 0.30;
-        m.envMapIntensity = 1.75;
-      }
-      return m;
+    const tuneBallBotMaterial = (): THREE.Material => {
+      return createBallBotRaceSphereMaterial();
     };
 
     cloned.traverse((obj) => {
@@ -1922,8 +2170,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         obj.receiveShadow = true;
         if (obj.material) {
           obj.material = Array.isArray(obj.material)
-            ? obj.material.map(tuneBallBotMaterial)
-            : tuneBallBotMaterial(obj.material);
+            ? obj.material.map(() => tuneBallBotMaterial())
+            : tuneBallBotMaterial();
         }
       }
     });
@@ -2831,7 +3079,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         sound.playClick(1300);
         onObjectSelectedRef.current?.(
           'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
-          'Soy Luis Oneill, resuelvo el colapso de rendimiento y la latencia en los motores gráficos mediante los pilares Spark y System, creando una experiencia web interactiva donde el usuario puede someter mis assets 3D de topología low-poly a pruebas de estrés en un laboratorio digital y validar sus 60 FPS en tiempo real. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares.'
+          "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
         );
       }
     },
@@ -2928,8 +3176,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       roomInstance.rotation.set(0, roomBotYawRef.current, 0);
 
       const jetRig = createWaterJetRig();
-      jetRig.group.position.set(0, -0.12, 4.1);
-      roomInstance.add(jetRig.group);
+      jetRig.group.scale.setScalar(0.26);
+      root.add(jetRig.group);
       roomBotWaterJetRef.current = jetRig;
 
       root.add(roomInstance);
@@ -3330,6 +3578,103 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     [createPreparedTrashManInstance, disposeRoomBot, notifyPilotState, syncRoomAndDroneVisibility]
   );
 
+  // On-demand loader for trash collection.glb with callback queueing (avoids startup load & texture build)
+  const ensureTrashCollectionRoomLoaded = useCallback(
+    (onReady?: () => void) => {
+      if (trashCollectionCtrlRef.current && roomRegistryRef.current.has('trash-collection')) {
+        onReady?.();
+        return;
+      }
+      if (onReady) {
+        trashRoomReadyCallbacksRef.current.push(onReady);
+      }
+      if (trashRoomLoadingRef.current) return;
+
+      const root = loadedModelGroupRef.current;
+      if (!root) return;
+
+      trashRoomLoadingRef.current = true;
+      const trashRoomLoader = new GLTFLoader();
+      trashRoomLoader.setMeshoptDecoder(MeshoptDecoder);
+
+      const urls = [`/models/trash%20collection.glb`, `/trash%20collection.glb`];
+
+      const flushCallbacks = () => {
+        const cbs = trashRoomReadyCallbacksRef.current.splice(0);
+        for (let i = 0; i < cbs.length; i++) {
+          cbs[i]();
+        }
+      };
+
+      const mountTrashScene = (trashScene: THREE.Group) => {
+        trashRoomLoadingRef.current = false;
+        const activeRoot = loadedModelGroupRef.current;
+        if (!activeRoot) {
+          trashRoomReadyCallbacksRef.current.length = 0;
+          return;
+        }
+        activeRoot.add(trashScene);
+        const ctrl = prepareTrashCollectionRoom(trashScene, roomSpawnerWorldPosRef.current, activeRoot);
+        trashCollectionCtrlRef.current?.dispose();
+        trashCollectionCtrlRef.current = ctrl;
+        trashScene.updateMatrixWorld(true);
+        roomRegistryRef.current.set('trash-collection', trashScene);
+        trashScene.visible = activeRoomIdRef.current === 'trash-collection';
+
+        if (roomUnitKindRef.current === 'trash-man' && roomBotGroupRef.current) {
+          roomBotPosRef.current.copy(ctrl.spawnPos);
+          roomBotPosRef.current.y = ctrl.floorY;
+          roomBotGroupRef.current.position.copy(roomBotPosRef.current);
+        }
+
+        // Register only static structural room meshes for raycast/collision (skip pooled trash & helpers)
+        trashScene.traverse((rObj) => {
+          if (
+            rObj instanceof THREE.Mesh &&
+            rObj.visible &&
+            !rObj.userData?.isHighlightHelper &&
+            !rObj.userData?.isTrashPoolItem
+          ) {
+            if (!roomColliderMeshesRef.current.includes(rObj)) {
+              roomColliderMeshesRef.current.push(rObj);
+            }
+            if (!originalMeshTransformsRef.current.has(rObj)) {
+              originalMeshTransformsRef.current.set(rObj, {
+                pos: rObj.position.clone(),
+                origMat: rObj.material,
+              });
+            }
+          }
+        });
+
+        syncRoomAndDroneVisibility();
+        notifyPilotState();
+        flushCallbacks();
+      };
+
+      const tryLoad = (idx: number) => {
+        if (idx >= urls.length) {
+          trashRoomLoadingRef.current = false;
+          trashRoomReadyCallbacksRef.current.length = 0;
+          onObjectSelectedRef.current?.(
+            'Error al cargar Trash Collection',
+            'No se pudo cargar trash collection.glb. Verifica que el archivo esté disponible.'
+          );
+          return;
+        }
+        trashRoomLoader.load(
+          urls[idx],
+          (gltf) => mountTrashScene(gltf.scene),
+          undefined,
+          () => tryLoad(idx + 1)
+        );
+      };
+
+      tryLoad(0);
+    },
+    [notifyPilotState, syncRoomAndDroneVisibility]
+  );
+
   // Preload / on-demand loader for racing room.glb with callback queueing & zero Draco worker overhead
   const ensureRacingRoomLoaded = useCallback(
     (onReady?: () => void, silent = false) => {
@@ -3354,8 +3699,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       raceLoader.setMeshoptDecoder(MeshoptDecoder);
 
       const urls = [
-        `/models/racing%20room.glb`,
-        `/racing%20room.glb`,
+        `/models/racing%20room2.glb`,
+        `/racing%20room2.glb`,
       ];
 
       const flushCallbacks = () => {
@@ -3395,8 +3740,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           racingRoomReadyCallbacksRef.current.length = 0;
           if (!silent) {
             onObjectSelectedRef.current?.(
-              'Error al cargar Racing Room',
-              'No se pudo cargar racing room.glb. Verifica que el archivo esté disponible.'
+              'Error al cargar Racing Room 2',
+              'No se pudo cargar racing room2.glb. Verifica que el archivo esté disponible.'
             );
           }
           return;
@@ -3436,16 +3781,35 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           obj.receiveShadow = true;
         }
       });
-      // Match racingRoom.ts ballRadius (1.05m -> diameter 2.1m vs raw 2.65m sphere)
-      ballInner.scale.setScalar(0.79);
-      ballInner.position.set(0, 0, 0);
-      ballInner.rotation.set(0, 0, 0);
-      spinPivot.add(ballInner);
-      roomRig.add(spinPivot);
-
       const ctrl = racingRoomCtrlRef.current;
       const onTrackInitial = Boolean(ctrl?.isOnTrack());
       const ballRadius = ctrl?.ballRadius ?? 1.05;
+
+      // Match racingRoom.ts ballRadius (1.05m) and align true visible sphere center to spinPivot origin
+      // IMPORTANT: measure ONLY visible meshes so hidden ball_bot/half_ball meshes never offset the rolling pivot!
+      ballInner.scale.setScalar(0.77);
+      ballInner.position.set(0, 0, 0);
+      ballInner.rotation.set(0, 0, 0);
+      ballInner.updateMatrixWorld(true);
+      const visibleSphereBox = new THREE.Box3();
+      ballInner.traverse((obj) => {
+        if (obj instanceof THREE.Mesh && obj.visible) {
+          visibleSphereBox.expandByObject(obj);
+        }
+      });
+      if (!visibleSphereBox.isEmpty()) {
+        const visCenter = new THREE.Vector3();
+        visibleSphereBox.getCenter(visCenter);
+        const horizRadius = Math.max(
+          (visibleSphereBox.max.x - visibleSphereBox.min.x) * 0.5,
+          (visibleSphereBox.max.z - visibleSphereBox.min.z) * 0.5
+        );
+        // True geometric center of the rolling sphere (ignoring the top docking collar height)
+        const sphereCenterY = visibleSphereBox.min.y + horizRadius;
+        ballInner.position.set(-visCenter.x, -sphereCenterY, -visCenter.z);
+      }
+      spinPivot.add(ballInner);
+      roomRig.add(spinPivot);
 
       // Build articulated quadruped rig (shown inside Racing Room bay; switches to sphere on Racecourse)
       const quadrupedRig = buildBallBotQuadrupedRig(template, -ballRadius);
@@ -3595,20 +3959,43 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         );
       }
     } else if (front.id === 'trash-man') {
-      if (trashManCacheRef.current) {
+      const spawnTrashManWhenReady = () => {
+        if (selectedTargetIdRef.current !== 'trash-man') return;
+        if (trashManCacheRef.current) {
+          generateRoomTrashManAtSpawn(trashManCacheRef.current);
+        } else {
+          const trashLoader = new GLTFLoader();
+          trashLoader.setMeshoptDecoder(MeshoptDecoder);
+          trashLoader.load(
+            `/models/trash%20man.glb`,
+            (gltf) => {
+              trashManCacheRef.current = gltf.scene;
+              if (selectedTargetIdRef.current === 'trash-man') {
+                generateRoomTrashManAtSpawn(gltf.scene);
+              }
+            }
+          );
+        }
+      };
+
+      // Load trash collection.glb on demand on first Trash-Man selection
+      ensureTrashCollectionRoomLoaded(() => {
+        if (selectedTargetIdRef.current !== 'trash-man') return;
+        if (roomUnitKindRef.current === 'trash-man' && roomBotGroupRef.current && trashCollectionCtrlRef.current) {
+          roomBotPosRef.current.copy(trashCollectionCtrlRef.current.spawnPos);
+          roomBotPosRef.current.y = trashCollectionCtrlRef.current.floorY;
+          roomBotGroupRef.current.position.copy(roomBotPosRef.current);
+          syncRoomAndDroneVisibility();
+          notifyPilotState();
+        } else {
+          spawnTrashManWhenReady();
+        }
+      });
+
+      if (trashManCacheRef.current && trashCollectionCtrlRef.current) {
         generateRoomTrashManAtSpawn(trashManCacheRef.current);
       } else {
-        const trashLoader = new GLTFLoader();
-        trashLoader.setMeshoptDecoder(MeshoptDecoder);
-        trashLoader.load(
-          `/models/trash%20man.glb`,
-          (gltf) => {
-            trashManCacheRef.current = gltf.scene;
-            if (selectedTargetIdRef.current === 'trash-man') {
-              generateRoomTrashManAtSpawn(gltf.scene);
-            }
-          }
-        );
+        spawnTrashManWhenReady();
       }
     } else if (front.id === 'ball-bot') {
       const spawnBallWhenReady = () => {
@@ -3669,7 +4056,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       onObjectSelectedRef.current?.(
         `Modelo Calibrado en ${roomMapping.roomLabel}`,
         front.id === 'ball-bot' && !racingRoomCtrlRef.current
-          ? 'Cargando racing room.glb bajo demanda (optimizado). Sigue el conducto luminoso al "control pedestal" (clic o [E]) para pilotar Ball Bot.'
+          ? 'Cargando racing room2.glb bajo demanda (optimizado). Sigue el conducto luminoso al "control pedestal" (clic o [E]) para pilotar Ball Bot.'
           : `${front.label} calibrado y enrutado a ${roomMapping.roomLabel}. Sigue el conducto luminoso al "control pedestal" (clic o [E]) para pilotarlo.`
       );
     } else {
@@ -3682,6 +4069,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   }, [
     disposeRoomBot,
     ensureRacingRoomLoaded,
+    ensureTrashCollectionRoomLoaded,
     exitBotControlMode,
     generateRoomBallBotAtSpawn,
     generateRoomBotAtSpawn,
@@ -4320,7 +4708,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             if (hitObj.userData?.isWhiteBoard || lowerHit.includes('white board')) {
               onObjectSelected(
                 'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
-                'Soy Luis Oneill, resuelvo el colapso de rendimiento y la latencia en los motores gráficos mediante los pilares Spark y System, creando una experiencia web interactiva donde el usuario puede someter mis assets 3D de topología low-poly a pruebas de estrés en un laboratorio digital y validar sus 60 FPS en tiempo real. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares.'
+                "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
               );
             } else if (hitObj.userData?.isCautionScreen) {
               onObjectSelected(
@@ -4593,6 +4981,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     const _sprayOrigin = new THREE.Vector3();
     const _sprayEnd = new THREE.Vector3();
     const _sprayAimDir = new THREE.Vector3(0, 0, -1);
+    const _camCrosshairDir = new THREE.Vector3();
+    const _camCrosshairTarget = new THREE.Vector3();
     const _balloonNextPos = new THREE.Vector3();
     const _balloonSegDir = new THREE.Vector3();
     const _walkForward = new THREE.Vector3();
@@ -4934,7 +5324,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 ? ballOnTrack
                   ? 7.6
                   : 6.4
-                : 4.3;
+                : 4.75;
         const camHeightOffset =
           unitKind === 'minotaur'
             ? 7.4
@@ -4944,7 +5334,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 ? ballOnTrack
                   ? 3.4
                   : 2.95
-                : 1.95;
+                : 1.48;
         const camShoulderOffset =
           unitKind === 'minotaur' ? 2.85 : unitKind === 'trash-man' ? 1.35 : 0;
 
@@ -4996,8 +5386,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             : unitKind === 'trash-man'
               ? 13.0
               : unitKind === 'ball-bot'
-                ? 14.0
-                : 11.5;
+                ? ballOnTrack
+                  ? 9.5
+                  : 12.0
+                : 12.5;
         const lookShoulderOffset = unitKind === 'minotaur' ? 1.55 : unitKind === 'trash-man' ? 0.65 : 0;
         _botDesiredLookAt
           .copy(roomBotPosRef.current)
@@ -5010,15 +5402,18 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               ? 2.8
               : unitKind === 'ball-bot'
                 ? 0.65
-                : 0.3;
+                : 0.15;
 
-        camera.position.x = THREE.MathUtils.damp(camera.position.x, _botDesiredCamPos.x, 8.5, delta);
-        camera.position.y = THREE.MathUtils.damp(camera.position.y, _botDesiredCamPos.y, 8.5, delta);
-        camera.position.z = THREE.MathUtils.damp(camera.position.z, _botDesiredCamPos.z, 8.5, delta);
+        const camPosDamp = ballOnTrack ? 16.5 : 8.5;
+        const camLookDamp = ballOnTrack ? 18.5 : 9.5;
 
-        botCamLookAtRef.current.x = THREE.MathUtils.damp(botCamLookAtRef.current.x, _botDesiredLookAt.x, 9.5, delta);
-        botCamLookAtRef.current.y = THREE.MathUtils.damp(botCamLookAtRef.current.y, _botDesiredLookAt.y, 9.5, delta);
-        botCamLookAtRef.current.z = THREE.MathUtils.damp(botCamLookAtRef.current.z, _botDesiredLookAt.z, 9.5, delta);
+        camera.position.x = THREE.MathUtils.damp(camera.position.x, _botDesiredCamPos.x, camPosDamp, delta);
+        camera.position.y = THREE.MathUtils.damp(camera.position.y, _botDesiredCamPos.y, camPosDamp, delta);
+        camera.position.z = THREE.MathUtils.damp(camera.position.z, _botDesiredCamPos.z, camPosDamp, delta);
+
+        botCamLookAtRef.current.x = THREE.MathUtils.damp(botCamLookAtRef.current.x, _botDesiredLookAt.x, camLookDamp, delta);
+        botCamLookAtRef.current.y = THREE.MathUtils.damp(botCamLookAtRef.current.y, _botDesiredLookAt.y, camLookDamp, delta);
+        botCamLookAtRef.current.z = THREE.MathUtils.damp(botCamLookAtRef.current.z, _botDesiredLookAt.z, camLookDamp, delta);
         camera.lookAt(botCamLookAtRef.current);
 
         if (playerFlashlightRef.current) {
@@ -5038,32 +5433,87 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           const isSpraying = waterSprayActiveRef.current && botAttackModeRef.current === 'hose';
           jetRig.group.visible = isSpraying;
           if (isSpraying) {
-            _sprayOrigin.copy(roomBotPosRef.current).addScaledVector(_botAimDir, 1.05);
-            _sprayOrigin.y -= 0.04;
-            sprayRaycaster.set(_sprayOrigin, _botAimDir);
+            // Sync bot transform for this frame so nozzle world position matches the rendered spout exactly
+            if (roomBotGroupRef.current) {
+              roomBotGroupRef.current.position.set(
+                roomBotPosRef.current.x,
+                roomBotPosRef.current.y + Math.sin(elapsedTime * 2.0) * 0.055,
+                roomBotPosRef.current.z
+              );
+              roomBotGroupRef.current.rotation.set(
+                -roomBotPitchRef.current,
+                roomBotYawRef.current,
+                0
+              );
+              roomBotGroupRef.current.updateMatrixWorld(true);
+              const nozzleMarker = roomBotGroupRef.current.userData?.nozzleMarker as THREE.Object3D | undefined;
+              if (nozzleMarker) {
+                nozzleMarker.getWorldPosition(_sprayOrigin);
+              } else {
+                _sprayOrigin.copy(roomBotPosRef.current).addScaledVector(_botAimDir, 1.15);
+                _sprayOrigin.y -= 0.42;
+              }
+            } else {
+              _sprayOrigin.copy(roomBotPosRef.current).addScaledVector(_botAimDir, 1.15);
+              _sprayOrigin.y -= 0.42;
+            }
+
+            const visibleDummies = dummyHitMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
+            const roomWalls = roomColliderMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
+
+            // 1. Find exact world target point under the camera crosshair
+            camera.getWorldDirection(_camCrosshairDir);
+            sprayRaycaster.set(camera.position, _camCrosshairDir);
+            sprayRaycaster.near = 1.5;
+            sprayRaycaster.far = 65;
+            const camDummyHit = visibleDummies.length > 0 ? sprayRaycaster.intersectObjects(visibleDummies, false)[0] : undefined;
+            const camWallHit = roomWalls.length > 0 ? sprayRaycaster.intersectObjects(roomWalls, false)[0] : undefined;
+            let crosshairDist = 38;
+            if (camDummyHit && (!camWallHit || camDummyHit.distance <= camWallHit.distance)) {
+              crosshairDist = Math.max(3.0, camDummyHit.distance);
+            } else if (camWallHit) {
+              crosshairDist = Math.max(3.0, camWallHit.distance);
+            }
+            _camCrosshairTarget.copy(camera.position).addScaledVector(_camCrosshairDir, crosshairDist);
+
+            // 2. Aim water jet straight from the spout nozzle tip to the crosshair target
+            _sprayAimDir.copy(_camCrosshairTarget).sub(_sprayOrigin);
+            if (_sprayAimDir.lengthSq() > 0.001) {
+              _sprayAimDir.normalize();
+              if (_sprayAimDir.dot(_botAimDir) < 0.15) {
+                _sprayAimDir.copy(_botAimDir);
+              }
+            } else {
+              _sprayAimDir.copy(_botAimDir);
+            }
+
+            sprayRaycaster.set(_sprayOrigin, _sprayAimDir);
+            sprayRaycaster.near = 0.05;
             sprayRaycaster.far = 60;
 
             let beamWorldDist = 36;
             let hitDummyRoot: THREE.Object3D | null = null;
-            const visibleDummies = dummyHitMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
             const dummyHits = visibleDummies.length > 0 ? sprayRaycaster.intersectObjects(visibleDummies, false) : [];
-            const roomWalls = roomColliderMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
             const wallHits = roomWalls.length > 0 ? sprayRaycaster.intersectObjects(roomWalls, false) : [];
 
             const closestDummyHit = dummyHits[0];
             const closestWallHit = wallHits[0];
             if (closestDummyHit && (!closestWallHit || closestDummyHit.distance <= closestWallHit.distance)) {
-              beamWorldDist = Math.max(1.2, closestDummyHit.distance);
+              beamWorldDist = Math.max(0.8, closestDummyHit.distance);
               let curr: THREE.Object3D | null = closestDummyHit.object;
               while (curr && !dummyStatesRef.current.has(curr)) {
                 curr = curr.parent;
               }
               hitDummyRoot = curr ?? closestDummyHit.object;
             } else if (closestWallHit) {
-              beamWorldDist = Math.max(1.2, closestWallHit.distance);
+              beamWorldDist = Math.max(0.8, closestWallHit.distance);
             }
 
-            const localLen = Math.max(2.5, beamWorldDist / 0.26);
+            _sprayEnd.copy(_sprayOrigin).addScaledVector(_sprayAimDir, beamWorldDist);
+            jetRig.group.position.copy(_sprayOrigin);
+            jetRig.group.lookAt(_sprayEnd);
+
+            const localLen = Math.max(1.8, beamWorldDist / 0.26);
             const repeatAlongLen = Math.max(1.5, beamWorldDist * 0.35);
             jetRig.coreTex.repeat.set(2, repeatAlongLen);
             jetRig.outerTex.repeat.set(3, repeatAlongLen * 1.15);
@@ -5096,8 +5546,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             jetRig.outerMat.opacity = 0.7 + Math.sin(elapsedTime * 26) * 0.12;
             jetRig.mistMat.opacity = 0.44 + Math.cos(elapsedTime * 22) * 0.1;
 
-            _sprayEnd.copy(_sprayOrigin).addScaledVector(_botAimDir, beamWorldDist);
-            _sprayAimDir.copy(_botAimDir);
             hoseSprayingThisFrame = true;
 
             if (hitDummyRoot) {
@@ -5893,6 +6341,23 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             roomBotYawRef.current,
             hullRollTilt
           );
+          if (hoseSprayingThisFrame && roomBotWaterJetRef.current) {
+            roomBotGroupRef.current.updateMatrixWorld(true);
+            const nozzleMarker = roomBotGroupRef.current.userData?.nozzleMarker as THREE.Object3D | undefined;
+            if (nozzleMarker) {
+              nozzleMarker.getWorldPosition(_sprayOrigin);
+              const jetRig = roomBotWaterJetRef.current;
+              jetRig.group.position.copy(_sprayOrigin);
+              jetRig.group.lookAt(_sprayEnd);
+              const exactDist = Math.max(0.8, _sprayOrigin.distanceTo(_sprayEnd));
+              const localLen = Math.max(1.8, exactDist / 0.26);
+              jetRig.coreBeam.scale.z = localLen;
+              jetRig.outerSpray.scale.z = localLen;
+              jetRig.mistSpray.scale.z = localLen;
+              jetRig.splashRing.position.z = localLen;
+              jetRig.splashSphere.position.z = localLen;
+            }
+          }
         } else if (unitKind === 'ball-bot') {
           // Ball Bot uses quadruped walk rig in the Racing Room bay and round rolling sphere on the Racecourse
           const isOnTrack = Boolean(racingRoomCtrlRef.current?.isOnTrack());
@@ -6476,15 +6941,23 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
 
-      // Update Trash Collection (Trash-Man eating suction, spat projectiles, non-hole wall bounce & scrap hole deletion)
+      // Update Trash Collection (pooled scrap models, suction, nearest-edible ring & scrap hole)
       if (activeRoomIdRef.current === 'trash-collection' && trashCollectionCtrlRef.current) {
+        const isPilotingTrashMan =
+          controlModeRef.current === 'bot' && roomUnitKindRef.current === 'trash-man';
+        const sinYaw = Math.sin(roomBotYawRef.current);
+        const cosYaw = Math.cos(roomBotYawRef.current);
         _tmpDummyVec.set(
-          roomBotPosRef.current.x + Math.sin(roomBotYawRef.current) * 1.9,
+          roomBotPosRef.current.x + sinYaw * 1.9,
           roomBotPosRef.current.y + 2.85,
-          roomBotPosRef.current.z + Math.cos(roomBotYawRef.current) * 1.9
+          roomBotPosRef.current.z + cosYaw * 1.9
         );
+        trashForwardTmpRef.current.set(sinYaw, 0, cosYaw);
         trashCollectionCtrlRef.current.update(delta, elapsedTime, {
           trashManMouthWorldPos: _tmpDummyVec,
+          trashManWorldPos: roomBotPosRef.current,
+          trashManForwardDir: trashForwardTmpRef.current,
+          isPilotingTrashMan,
           onScrapHoleDelete: () => {
             sound.playEnergySurge();
             notifyPilotState();
@@ -6517,6 +6990,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         underConstructionSignRef.current.update(delta, elapsedTime);
       }
 
+      // Animate panoramic observation window loading screen when no room is selected / room is loading
+      if (windowLoadingScreenRef.current && windowLoadingScreenRef.current.mesh.visible) {
+        windowLoadingScreenRef.current.update(delta, elapsedTime);
+      }
+
       // Update Active Water Balloons (ballistic arc + swept collision + splash burst)
       if (activeBalloonsRef.current.length > 0) {
         const visibleDummies = dummyHitMeshesRef.current.filter((m) => isObjectEffectivelyVisible(m));
@@ -6535,6 +7013,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
           if (segLen > 0.0001) {
             _balloonSegDir.divideScalar(segLen);
+            balloonRaycaster.near = 0;
             balloonRaycaster.set(b.position, _balloonSegDir);
             balloonRaycaster.far = segLen + 0.35;
 
@@ -6557,12 +7036,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
           if (
             !burstPos &&
-            (_balloonNextPos.y <= 0.15 ||
-              _balloonNextPos.x < -1.8 ||
-              _balloonNextPos.x > 22.8 ||
-              _balloonNextPos.y > 9.3 ||
-              _balloonNextPos.z < -55.8 ||
-              _balloonNextPos.z > -12.5 ||
+            (_balloonNextPos.y <= 0.1 ||
+              _balloonNextPos.x < -35.2 ||
+              _balloonNextPos.x > 25.0 ||
+              _balloonNextPos.y > 9.45 ||
+              _balloonNextPos.z < -56.8 ||
+              _balloonNextPos.z > -12.4 ||
               b.age >= b.maxAge)
           ) {
             burstPos = _balloonNextPos.clone();
@@ -6579,7 +7058,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
             if (directDummyRoot) {
               targetsHitRef.current += 1;
-              applyDamageToDummy(directDummyRoot, 58);
+              applyDamageToDummy(directDummyRoot, 100);
               notifyPilotState();
             }
 
@@ -6589,7 +7068,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               st.root.getWorldPosition(_dummyWorldPos);
               if (_dummyWorldPos.distanceTo(burstPos!) <= 4.4) {
                 targetsHitRef.current += 1;
-                applyDamageToDummy(rootKey, 36);
+                applyDamageToDummy(rootKey, 55);
                 notifyPilotState();
               }
             });
@@ -6775,12 +7254,16 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       cautionScreenRef.current = null;
       underConstructionSignRef.current?.dispose();
       underConstructionSignRef.current = null;
+      windowLoadingScreenRef.current?.dispose();
+      windowLoadingScreenRef.current = null;
       doorTouchScreenControllerRef.current?.dispose();
       doorTouchScreenControllerRef.current = null;
       trainingRoomCtrlRef.current?.dispose();
       trainingRoomCtrlRef.current = null;
       trashCollectionCtrlRef.current?.dispose();
       trashCollectionCtrlRef.current = null;
+      trashRoomLoadingRef.current = false;
+      trashRoomReadyCallbacksRef.current.length = 0;
       racingRoomCtrlRef.current?.dispose();
       racingRoomCtrlRef.current = null;
       racingRoomLoadingRef.current = false;
@@ -6928,6 +7411,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     cautionScreenRef.current = null;
     underConstructionSignRef.current?.dispose();
     underConstructionSignRef.current = null;
+    windowLoadingScreenRef.current?.dispose();
+    windowLoadingScreenRef.current = null;
     cautionDismissedRef.current = false;
     cautionDismissProgressRef.current = 0;
     controlPedestalObjRef.current = null;
@@ -6964,6 +7449,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     trainingRoomCtrlRef.current = null;
     trashCollectionCtrlRef.current?.dispose();
     trashCollectionCtrlRef.current = null;
+    trashRoomLoadingRef.current = false;
+    trashRoomReadyCallbacksRef.current.length = 0;
+    waterRangeScoreboardCtrlRef.current?.dispose();
+    waterRangeScoreboardCtrlRef.current = null;
+    waterRangeKnockdownsRef.current = 0;
     racingRoomCtrlRef.current?.dispose();
     racingRoomCtrlRef.current = null;
     racingRoomLoadingRef.current = false;
@@ -7866,6 +8356,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             if (mesh.geometry.attributes.position) totalVertices += mesh.geometry.attributes.position.count;
           }
           const lowerMeshName = mesh.name.toLowerCase();
+          if (/plant[\s_-]*bed/i.test(lowerMeshName)) {
+            mesh.visible = false;
+            mesh.castShadow = false;
+            mesh.receiveShadow = false;
+            return;
+          }
           if (isWalkableFloorMesh(mesh)) {
             floorMeshesRef.current.push(mesh);
           }
@@ -7895,6 +8391,72 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (roomSpawnerNode) {
         roomSpawnerNode.getWorldPosition(roomSpawnerWorldPos);
       }
+      roomSpawnerWorldPosRef.current.copy(roomSpawnerWorldPos);
+
+      const registerWaterBotRangeRoom = (waterRangeObj: THREE.Object3D) => {
+        if (roomRegistryRef.current.has('water-bot-range')) return;
+        roomRegistryRef.current.set('water-bot-range', waterRangeObj);
+        waterRangeObj.updateMatrixWorld(true);
+        waterRangeObj.traverse((rObj) => {
+          const rLower = rObj.name.toLowerCase();
+          if (/^room[\s_-]*spawn(?:[._-]?\d+)?$/i.test(rLower)) {
+            rObj.visible = false;
+            return;
+          }
+          if (/^drone[\s_-]*spawn(?:[._-]?\d+)?$/i.test(rLower)) {
+            const dsPos = new THREE.Vector3();
+            rObj.getWorldPosition(dsPos);
+            wateringBotHomePosRef.current.copy(dsPos);
+            rObj.visible = false;
+            return;
+          }
+          if (/plant[\s_-]*bed/i.test(rLower)) {
+            rObj.visible = false;
+            rObj.castShadow = false;
+            rObj.receiveShadow = false;
+            return;
+          }
+          if (rObj instanceof THREE.Mesh && rObj.visible && !rObj.userData?.isHighlightHelper) {
+            rObj.castShadow = true;
+            rObj.receiveShadow = true;
+            const mats = rObj.material
+              ? Array.isArray(rObj.material)
+                ? rObj.material
+                : [rObj.material]
+              : [];
+            mats.forEach((m) => {
+              if ('envMapIntensity' in m) {
+                (m as THREE.MeshStandardMaterial).envMapIntensity = 1.3;
+              }
+            });
+            if (isWalkableFloorMesh(rObj) && !floorMeshesRef.current.includes(rObj)) {
+              floorMeshesRef.current.push(rObj);
+            }
+            if (!originalMeshTransformsRef.current.has(rObj)) {
+              originalMeshTransformsRef.current.set(rObj, {
+                pos: rObj.position.clone(),
+                origMat: rObj.material,
+              });
+            }
+          }
+          if (rLower.includes('target') || rLower.includes('dummy')) {
+            if (!targetDummiesRef.current.includes(rObj)) {
+              targetDummiesRef.current.push(rObj);
+            }
+            if (!dummyStatesRef.current.has(rObj)) {
+              dummyStatesRef.current.set(rObj, buildTargetDummyState(rObj));
+            }
+            if (rObj instanceof THREE.Mesh && !dummyHitMeshesRef.current.includes(rObj)) {
+              dummyHitMeshesRef.current.push(rObj);
+            }
+          } else if (rObj instanceof THREE.Mesh && !roomColliderMeshesRef.current.includes(rObj)) {
+            roomColliderMeshesRef.current.push(rObj);
+          }
+        });
+        waterRangeScoreboardCtrlRef.current?.dispose();
+        waterRangeScoreboardCtrlRef.current = createWaterBotScoreboardController(waterRangeObj);
+        waterRangeObj.visible = activeRoomIdRef.current === 'water-bot-range';
+      };
 
       for (const entry of pairedSpawners) {
         if (!entry.counterpartObject) continue;
@@ -7903,33 +8465,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
         if (entry.source === 'external-glb' && lowerLabel.includes('water-bot-range')) {
           roomSpawnerWorldPos.set(...entry.worldPosition);
-          roomRegistryRef.current.set('water-bot-range', entry.counterpartObject);
-          entry.counterpartObject.updateMatrixWorld(true);
-          entry.counterpartObject.traverse((rObj) => {
-            const rLower = rObj.name.toLowerCase();
-            if (/^room[\s_-]*spawn(?:[._-]?\d+)?$/i.test(rLower)) {
-              rObj.visible = false;
-              return;
-            }
-            if (/^drone[\s_-]*spawn(?:[._-]?\d+)?$/i.test(rLower)) {
-              const dsPos = new THREE.Vector3();
-              rObj.getWorldPosition(dsPos);
-              wateringBotHomePosRef.current.copy(dsPos);
-              rObj.visible = false;
-              return;
-            }
-            if (rLower.includes('target') || rLower.includes('dummy')) {
-              if (!dummyStatesRef.current.has(rObj)) {
-                dummyStatesRef.current.set(rObj, buildTargetDummyState(rObj));
-              }
-              if (rObj instanceof THREE.Mesh && !dummyHitMeshesRef.current.includes(rObj)) {
-                dummyHitMeshesRef.current.push(rObj);
-              }
-            } else if (rObj instanceof THREE.Mesh && !roomColliderMeshesRef.current.includes(rObj)) {
-              roomColliderMeshesRef.current.push(rObj);
-            }
-          });
-          entry.counterpartObject.visible = false; // Empty room until watering bot is selected
+          roomSpawnerWorldPosRef.current.copy(roomSpawnerWorldPos);
+          registerWaterBotRangeRoom(entry.counterpartObject);
         } else if (lowerLabel.includes('data slate') || lowerBase.includes('slate')) {
           const beacon = entry.counterpartObject.getObjectByName('data-slate-highlight-beacon');
           if (beacon) {
@@ -7966,7 +8503,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
 
-      // Load dedicated testing rooms for Minotaur ("training room.glb") and Trash-Man ("trash collection.glb")
+      // Load dedicated testing rooms for Watering Bot ("water-bot-range.glb"), Minotaur ("training room2.glb"), and Trash-Man ("trash collection.glb")
       if (isMainLevel) {
         const loadModularRoom = (
           urls: string[],
@@ -7988,6 +8525,30 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           };
           tryNext();
         };
+
+        // Ensure water-bot-range.glb always loads even when laboratoy3.glb has no "room spawner" node
+        if (!roomRegistryRef.current.has('water-bot-range')) {
+          loadModularRoom(
+            [`/models/water-bot-range.glb`, `/water-bot-range.glb`],
+            (waterRangeScene) => {
+              waterRangeScene.name = 'water_bot_range_room';
+              waterRangeScene.position.set(0, 0, 0);
+              waterRangeScene.quaternion.identity();
+              root.add(waterRangeScene);
+              registerWaterBotRangeRoom(waterRangeScene);
+              if (
+                roomUnitKindRef.current === 'watering-bot' &&
+                roomBotGroupRef.current &&
+                controlModeRef.current !== 'bot'
+              ) {
+                roomBotPosRef.current.copy(wateringBotHomePosRef.current);
+                roomBotGroupRef.current.position.copy(wateringBotHomePosRef.current);
+              }
+              syncRoomAndDroneVisibility();
+              notifyPilotState();
+            }
+          );
+        }
 
         loadModularRoom(
           [
@@ -8024,34 +8585,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           }
         );
 
-        loadModularRoom(
-          [`/models/trash%20collection.glb`, `/trash%20collection.glb`],
-          (trashScene) => {
-            root.add(trashScene);
-            const ctrl = prepareTrashCollectionRoom(trashScene, roomSpawnerWorldPos, root);
-            trashCollectionCtrlRef.current = ctrl;
-            trashScene.updateMatrixWorld(true);
-            roomRegistryRef.current.set('trash-collection', trashScene);
-            trashScene.visible = activeRoomIdRef.current === 'trash-collection';
-            if (roomUnitKindRef.current === 'trash-man' && roomBotGroupRef.current) {
-              roomBotPosRef.current.y = ctrl.floorY;
-              roomBotGroupRef.current.position.y = ctrl.floorY;
-            }
-            trashScene.traverse((rObj) => {
-              if (rObj instanceof THREE.Mesh && rObj.visible && !rObj.userData?.isHighlightHelper) {
-                if (!roomColliderMeshesRef.current.includes(rObj)) {
-                  roomColliderMeshesRef.current.push(rObj);
-                }
-                originalMeshTransformsRef.current.set(rObj, {
-                  pos: rObj.position.clone(),
-                  origMat: rObj.material,
-                });
-              }
-            });
-            syncRoomAndDroneVisibility();
-            notifyPilotState();
-          }
-        );
+        // Note: trash collection.glb is now loaded strictly on demand via ensureTrashCollectionRoomLoaded()
+        // when Trash-Man is selected, avoiding startup GLB fetch, procedural texture builds, and shader prep.
 
         // Mount "[BAJO CONSTRUCCION]" industrial 3D billboard in the testing bay for models without a room yet
         underConstructionSignRef.current?.dispose();
@@ -8065,6 +8600,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         constructionSign.group.visible = Boolean(selectedTargetIdRef.current && !activeRoomIdRef.current);
         root.add(constructionSign.group);
         underConstructionSignRef.current = constructionSign;
+
+        // Mount panoramic loading screen onto observation "window" whenever no room is selected or while a room loads
+        windowLoadingScreenRef.current?.dispose();
+        windowLoadingScreenRef.current = createWindowLoadingScreenController(root);
+        syncRoomAndDroneVisibility();
       }
 
       if (isMainLevel && !whiteBoardGroupRef.current) {
@@ -8170,6 +8710,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         roomRegistryRef.current.forEach((roomObj) => excludedCollisionRoots.add(roomObj));
         if (underConstructionSignRef.current) {
           excludedCollisionRoots.add(underConstructionSignRef.current.group);
+        }
+        if (windowLoadingScreenRef.current) {
+          excludedCollisionRoots.add(windowLoadingScreenRef.current.mesh);
         }
         if (mainLabGrimeDecorGroup) {
           excludedCollisionRoots.add(mainLabGrimeDecorGroup);

@@ -170,7 +170,7 @@ function createWhiteBoardCanvasTexture(): THREE.CanvasTexture {
 
   ctx.fillStyle = '#1e293b';
   const missionText =
-    'Soy Luis Oneill, resuelvo el colapso de rendimiento y la latencia en los motores gráficos mediante los pilares Spark y System, creando una experiencia web interactiva donde el usuario puede someter mis assets 3D de topología low-poly a pruebas de estrés en un laboratorio digital y validar sus 60 FPS en tiempo real.';
+    "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador.";
   let missionFontSize = 26;
   ctx.font = `600 ${missionFontSize}px "Rajdhani", -apple-system, sans-serif`;
   let missionLines = wrapTextLines(ctx, missionText, innerW - 92);

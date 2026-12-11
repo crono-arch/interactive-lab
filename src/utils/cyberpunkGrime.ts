@@ -41,11 +41,12 @@ float grimeFbm(vec2 p) {
 `;
 
 let sharedFloorDetailTex: THREE.CanvasTexture | null = null;
+let sharedWallDetailTex: THREE.CanvasTexture | null = null;
 
 /**
- * Generates a crisp 1024x1024 seamlessly tileable industrial concrete/steel grime detail map
- * (cracks, grease stains, boot scuffs, drag scratches, oil splatters, rust blotches, and slab seams)
- * sampled in world XZ coordinates so the main lab floor never stretches or looks flat/clean.
+ * Generates a crisp 1024x1024 seamlessly tileable cyberpunk industrial steel-deck & concrete map
+ * (midnight-slate armored deck plates, corner hex bolts, recessed tech channels, micro-knurl ribs,
+ * cracks, grease stains, boot scuffs, drag scratches, and oil splatters) sampled in world XZ space.
  */
 function getWorldFloorDetailTexture(): THREE.CanvasTexture {
   if (sharedFloorDetailTex) return sharedFloorDetailTex;
@@ -56,8 +57,8 @@ function getWorldFloorDetailTexture(): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  // Weathered dark industrial concrete base
-  ctx.fillStyle = '#56606e';
+  // Deep cyberpunk midnight-slate industrial deck base harmonizing with the window loading screen
+  ctx.fillStyle = '#243247';
   ctx.fillRect(0, 0, size, size);
 
   let s = 51731;
@@ -75,28 +76,39 @@ function getWorldFloorDetailTexture(): THREE.CanvasTexture {
     }
   };
 
-  // 1. Broad mottled concrete soot, damp grime & dried dust patches
-  for (let i = 0; i < 85; i++) {
+  // 1. Subtle blueprint micro-grid & anti-slip industrial deck texture
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.08)';
+  ctx.lineWidth = 1;
+  for (let p = 0; p < size; p += 64) {
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+
+  // 2. Broad mottled soot, damp oil grime & weathered steel patina
+  for (let i = 0; i < 82; i++) {
     const cx = rand() * size;
     const cy = rand() * size;
     const r = 45 + rand() * 145;
     const kind = rand();
     drawWrapped((ox, oy) => {
       const g = ctx.createRadialGradient(cx + ox, cy + oy, r * 0.08, cx + ox, cy + oy, r);
-      if (kind < 0.52) {
-        // Heavy dark soot / grease grime
-        g.addColorStop(0, `rgba(14, 18, 24, ${0.38 + rand() * 0.28})`);
-        g.addColorStop(0.55, `rgba(22, 27, 34, ${0.18 + rand() * 0.16})`);
-        g.addColorStop(1, 'rgba(14, 18, 24, 0)');
-      } else if (kind < 0.78) {
-        // Oxidized rust / chemical grime blotch
-        g.addColorStop(0, `rgba(92, 46, 22, ${0.30 + rand() * 0.22})`);
-        g.addColorStop(0.6, `rgba(58, 32, 18, ${0.14 + rand() * 0.12})`);
-        g.addColorStop(1, 'rgba(58, 32, 18, 0)');
+      if (kind < 0.56) {
+        g.addColorStop(0, `rgba(6, 11, 20, ${0.42 + rand() * 0.28})`);
+        g.addColorStop(0.55, `rgba(12, 20, 34, ${0.20 + rand() * 0.16})`);
+        g.addColorStop(1, 'rgba(6, 11, 20, 0)');
+      } else if (kind < 0.80) {
+        g.addColorStop(0, `rgba(74, 42, 20, ${0.26 + rand() * 0.18})`);
+        g.addColorStop(0.6, `rgba(42, 26, 18, ${0.12 + rand() * 0.10})`);
+        g.addColorStop(1, 'rgba(42, 26, 18, 0)');
       } else {
-        // Pale chalky concrete wear / dried mineral ring
-        g.addColorStop(0, `rgba(128, 138, 150, ${0.16 + rand() * 0.14})`);
-        g.addColorStop(1, 'rgba(128, 138, 150, 0)');
+        g.addColorStop(0, `rgba(72, 102, 134, ${0.16 + rand() * 0.12})`);
+        g.addColorStop(1, 'rgba(72, 102, 134, 0)');
       }
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -105,65 +117,110 @@ function getWorldFloorDetailTexture(): THREE.CanvasTexture {
     });
   }
 
-  // 2. Industrial concrete/metal deck expansion joints (2x2 slabs per tile) with packed grime halos
+  // 3. Modular armored 2x2 floor plates with recessed seams, cyan-steel bevels, corner bolts & tech channels
   const step = size / 2;
+  for (let gx = 0; gx < 2; gx++) {
+    for (let gy = 0; gy < 2; gy++) {
+      const px = gx * step;
+      const py = gy * step;
+
+      // Subtle inset inner deck plate frame
+      ctx.strokeStyle = 'rgba(8, 13, 24, 0.72)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(px + 22, py + 22, step - 44, step - 44);
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.15)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(px + 25, py + 25, step - 50, step - 50);
+
+      // Recessed center maintenance cross-hair notches
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+      ctx.fillRect(px + step * 0.5 - 18, py + 12, 36, 3);
+      ctx.fillRect(px + step * 0.5 - 18, py + step - 15, 36, 3);
+      ctx.fillRect(px + 12, py + step * 0.5 - 18, 3, 36);
+      ctx.fillRect(px + step - 15, py + step * 0.5 - 18, 3, 36);
+
+      // Corner industrial hex bolts
+      const boltOffs = [
+        [38, 38],
+        [step - 38, 38],
+        [38, step - 38],
+        [step - 38, step - 38],
+      ];
+      for (const [bx, by] of boltOffs) {
+        ctx.fillStyle = 'rgba(5, 9, 16, 0.85)';
+        ctx.beginPath();
+        ctx.arc(px + bx, py + by, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.34)';
+        ctx.beginPath();
+        ctx.arc(px + bx - 1.2, py + by - 1.2, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Subtle worn amber industrial stencil tick on alternating plates
+      if ((gx + gy) % 2 === 0) {
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.24)';
+        ctx.fillRect(px + 56, py + 34, 42, 5);
+        ctx.fillRect(px + 104, py + 34, 14, 5);
+      }
+    }
+  }
+
+  // Major slab expansion joints with packed grime halos & crisp recessed steel grooves
   for (let g = 0; g < size; g += step) {
-    // Wide dark dirt halo trapped along each joint
     const hGrad = ctx.createLinearGradient(0, g - 28, 0, g + 28);
-    hGrad.addColorStop(0, 'rgba(10, 12, 16, 0)');
-    hGrad.addColorStop(0.5, 'rgba(10, 12, 16, 0.58)');
-    hGrad.addColorStop(1, 'rgba(10, 12, 16, 0)');
+    hGrad.addColorStop(0, 'rgba(4, 8, 14, 0)');
+    hGrad.addColorStop(0.5, 'rgba(4, 8, 14, 0.65)');
+    hGrad.addColorStop(1, 'rgba(4, 8, 14, 0)');
     ctx.fillStyle = hGrad;
     ctx.fillRect(0, g - 28, size, 56);
 
     const vGrad = ctx.createLinearGradient(g - 28, 0, g + 28, 0);
-    vGrad.addColorStop(0, 'rgba(10, 12, 16, 0)');
-    vGrad.addColorStop(0.5, 'rgba(10, 12, 16, 0.58)');
-    vGrad.addColorStop(1, 'rgba(10, 12, 16, 0)');
+    vGrad.addColorStop(0, 'rgba(4, 8, 14, 0)');
+    vGrad.addColorStop(0.5, 'rgba(4, 8, 14, 0.65)');
+    vGrad.addColorStop(1, 'rgba(4, 8, 14, 0)');
     ctx.fillStyle = vGrad;
     ctx.fillRect(g - 28, 0, 56, size);
 
-    // Sharp recessed groove line
-    ctx.fillStyle = 'rgba(5, 7, 10, 0.92)';
-    ctx.fillRect(0, g - 3, size, 6);
-    ctx.fillRect(g - 3, 0, 6, size);
+    ctx.fillStyle = 'rgba(3, 6, 12, 0.94)';
+    ctx.fillRect(0, g - 3.5, size, 7);
+    ctx.fillRect(g - 3.5, 0, 7, size);
 
-    // Subtle chipped bright concrete bevel beside groove
-    ctx.fillStyle = 'rgba(135, 148, 164, 0.24)';
-    ctx.fillRect(0, g + 3, size, 2);
-    ctx.fillRect(g + 3, 0, 2, size);
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.20)';
+    ctx.fillRect(0, g + 3.5, size, 1.8);
+    ctx.fillRect(g + 3.5, 0, 1.8, size);
   }
 
-  // 3. Sharp branching concrete cracks
-  for (let c = 0; c < 18; c++) {
+  // 4. Sharp branching deck fractures & stress cracks
+  for (let c = 0; c < 14; c++) {
     let x = rand() * size;
     let y = rand() * size;
     let ang = rand() * Math.PI * 2;
-    const segs = 7 + Math.floor(rand() * 10);
-    ctx.strokeStyle = `rgba(8, 10, 14, ${0.55 + rand() * 0.35})`;
-    ctx.lineWidth = 1.2 + rand() * 2.2;
+    const segs = 6 + Math.floor(rand() * 9);
+    ctx.strokeStyle = `rgba(4, 7, 12, ${0.55 + rand() * 0.35})`;
+    ctx.lineWidth = 1.1 + rand() * 1.9;
     ctx.beginPath();
     ctx.moveTo(x, y);
     for (let k = 0; k < segs; k++) {
       ang += (rand() - 0.5) * 1.05;
-      x += Math.cos(ang) * (12 + rand() * 28);
-      y += Math.sin(ang) * (12 + rand() * 28);
+      x += Math.cos(ang) * (12 + rand() * 26);
+      y += Math.sin(ang) * (12 + rand() * 26);
       ctx.lineTo(x, y);
     }
     ctx.stroke();
   }
 
-  // 4. Heavy boot scuffs, cart/crate drag scratches & wheel streaks
-  for (let i = 0; i < 95; i++) {
+  // 5. Heavy boot scuffs, crate drag scratches & metallic wear streaks
+  for (let i = 0; i < 88; i++) {
     const x = rand() * size;
     const y = rand() * size;
     const ang = rand() * Math.PI * 2;
-    const len = 24 + rand() * 110;
-    const isLightScratch = rand() > 0.68;
-    ctx.strokeStyle = isLightScratch
-      ? `rgba(148, 160, 174, ${0.14 + rand() * 0.16})`
-      : `rgba(10, 12, 16, ${0.28 + rand() * 0.32})`;
-    ctx.lineWidth = isLightScratch ? 1.2 + rand() * 1.8 : 4 + rand() * 11;
+    const len = 24 + rand() * 105;
+    const isMetalScratch = rand() > 0.64;
+    ctx.strokeStyle = isMetalScratch
+      ? `rgba(148, 184, 214, ${0.15 + rand() * 0.16})`
+      : `rgba(5, 8, 14, ${0.28 + rand() * 0.30})`;
+    ctx.lineWidth = isMetalScratch ? 1.1 + rand() * 1.6 : 4 + rand() * 10;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(x, y);
@@ -171,15 +228,15 @@ function getWorldFloorDetailTexture(): THREE.CanvasTexture {
     ctx.stroke();
   }
 
-  // 5. Fine concrete pitting, grit & dark oil drip splatters
-  for (let i = 0; i < 950; i++) {
+  // 6. Fine metallic pitting, grit & dark oil drip splatters
+  for (let i = 0; i < 850; i++) {
     const x = rand() * size;
     const y = rand() * size;
-    const r = 0.9 + rand() * 4.2;
+    const r = 0.9 + rand() * 3.8;
     const dark = rand() > 0.28;
     ctx.fillStyle = dark
-      ? `rgba(8, 11, 16, ${0.22 + rand() * 0.45})`
-      : `rgba(130, 142, 156, ${0.14 + rand() * 0.18})`;
+      ? `rgba(4, 7, 13, ${0.24 + rand() * 0.45})`
+      : `rgba(120, 152, 184, ${0.13 + rand() * 0.16})`;
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
@@ -189,16 +246,212 @@ function getWorldFloorDetailTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = 8;
   tex.needsUpdate = true;
   sharedFloorDetailTex = tex;
   return tex;
 }
 
 /**
+ * Generates a crisp 1024x1024 seamlessly tileable cyberpunk bulkhead armor wall texture
+ * (midnight-navy steel plates, chamfered panel seams, ventilation louvers, conduit channels,
+ * corner rivets, subtle cyan blueprint framing & weathered industrial grime) matching the
+ * observation window loading screen aesthetic.
+ */
+function getWorldWallCyberpunkTexture(): THREE.CanvasTexture {
+  if (sharedWallDetailTex) return sharedWallDetailTex;
+
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Deep midnight-slate architectural bulkhead base matching #091223 loading screen
+  ctx.fillStyle = '#1e2c42';
+  ctx.fillRect(0, 0, size, size);
+
+  let s = 84219;
+  const rand = () => {
+    s = (s * 16807) % 2147483647;
+    return (s - 1) / 2147483646;
+  };
+
+  // 1. Subtle brushed horizontal armor-steel grain
+  for (let y = 0; y < size; y += 3) {
+    const alpha = 0.03 + rand() * 0.04;
+    ctx.fillStyle = rand() > 0.5 ? `rgba(148, 188, 224, ${alpha})` : `rgba(4, 9, 18, ${alpha * 1.4})`;
+    ctx.fillRect(0, y, size, 2);
+  }
+
+  // 2. Faint blueprint technical grid matching the loading screen HUD
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.07)';
+  ctx.lineWidth = 1;
+  for (let p = 0; p < size; p += 64) {
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+
+  // 3. Asymmetric architectural cyberpunk bulkhead armor modules (2 columns x 2 stacked bays)
+  const cols = [0, 512];
+  const rows = [
+    { y: 0, h: 384 },
+    { y: 384, h: 640 },
+  ];
+
+  for (let c = 0; c < cols.length; c++) {
+    for (let r = 0; r < rows.length; r++) {
+      const px = cols[c];
+      const py = rows[r].y;
+      const pw = 512;
+      const ph = rows[r].h;
+
+      // Subtle per-panel tone shift for authentic modular steel plating
+      ctx.fillStyle = (c + r) % 2 === 0 ? 'rgba(12, 20, 34, 0.24)' : 'rgba(34, 52, 78, 0.18)';
+      ctx.fillRect(px + 8, py + 8, pw - 16, ph - 16);
+
+      // Chamfered inner armor bevel frame
+      ctx.strokeStyle = 'rgba(5, 9, 18, 0.82)';
+      ctx.lineWidth = 5;
+      ctx.strokeRect(px + 18, py + 18, pw - 36, ph - 36);
+
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.16)';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(px + 22, py + 22, pw - 44, ph - 44);
+
+      // Corner technical bracket marks (echoing the loading screen's corner HUD brackets)
+      const br = 22;
+      const bx0 = px + 34;
+      const by0 = py + 34;
+      const bx1 = px + pw - 34;
+      const by1 = py + ph - 34;
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.26)';
+      ctx.lineWidth = 2.5;
+      const bCorners: Array<[number, number, number, number]> = [
+        [bx0, by0, 1, 1],
+        [bx1, by0, -1, 1],
+        [bx0, by1, 1, -1],
+        [bx1, by1, -1, -1],
+      ];
+      for (const [cx, cy, dx, dy] of bCorners) {
+        ctx.beginPath();
+        ctx.moveTo(cx, cy + dy * br);
+        ctx.lineTo(cx, cy);
+        ctx.lineTo(cx + dx * br, cy);
+        ctx.stroke();
+      }
+
+      // Corner fasteners / rivets
+      const rivets = [
+        [px + 30, py + 30],
+        [px + pw - 30, py + 30],
+        [px + 30, py + ph - 30],
+        [px + pw - 30, py + ph - 30],
+      ];
+      for (const [rx, ry] of rivets) {
+        ctx.fillStyle = 'rgba(4, 8, 16, 0.88)';
+        ctx.beginPath();
+        ctx.arc(rx, ry, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(148, 184, 214, 0.36)';
+        ctx.beginPath();
+        ctx.arc(rx - 1, ry - 1, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Recessed louver vents on upper-right & lower-left panels
+      if ((c + r) % 2 === 1) {
+        const vx = px + 72;
+        const vy = py + ph * 0.5 - 54;
+        const vw = pw - 144;
+        ctx.fillStyle = 'rgba(5, 9, 17, 0.58)';
+        ctx.fillRect(vx - 8, vy - 10, vw + 16, 118);
+        for (let lv = 0; lv < 7; lv++) {
+          const ly = vy + lv * 15;
+          ctx.fillStyle = 'rgba(3, 6, 12, 0.92)';
+          ctx.fillRect(vx, ly, vw, 7);
+          ctx.fillStyle = 'rgba(100, 148, 188, 0.22)';
+          ctx.fillRect(vx, ly + 7, vw, 2);
+        }
+      } else {
+        // Vertical recessed conduit channel + subtle amber caution barcode
+        ctx.fillStyle = 'rgba(5, 10, 18, 0.65)';
+        ctx.fillRect(px + pw - 96, py + 44, 24, ph - 88);
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+        ctx.fillRect(px + pw - 86, py + 52, 4, ph - 104);
+
+        // Industrial amber micro-bars
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.30)';
+        ctx.fillRect(px + 54, py + ph - 66, 52, 6);
+        ctx.fillRect(px + 114, py + ph - 66, 18, 6);
+        ctx.fillRect(px + 138, py + ph - 66, 8, 6);
+      }
+    }
+  }
+
+  // 4. Deep structural bulkhead divider channels
+  const vDivs = [0, 512];
+  const hDivs = [0, 384];
+  for (const vx of vDivs) {
+    ctx.fillStyle = 'rgba(3, 6, 12, 0.95)';
+    ctx.fillRect(vx - 4, 0, 8, size);
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.18)';
+    ctx.fillRect(vx + 4, 0, 2, size);
+  }
+  for (const hy of hDivs) {
+    ctx.fillStyle = 'rgba(3, 6, 12, 0.95)';
+    ctx.fillRect(0, hy - 4, size, 8);
+    ctx.fillStyle = 'rgba(125, 211, 252, 0.18)';
+    ctx.fillRect(0, hy + 4, size, 2);
+  }
+
+  // 5. Cyberpunk weathering: subtle vertical oil/condensation streaks & edge scuffs
+  for (let i = 0; i < 42; i++) {
+    const sx = rand() * size;
+    const sy = rand() * size;
+    const sh = 60 + rand() * 210;
+    const sw = 4 + rand() * 14;
+    const grad = ctx.createLinearGradient(sx, sy, sx, sy + sh);
+    grad.addColorStop(0, `rgba(4, 8, 15, ${0.24 + rand() * 0.22})`);
+    grad.addColorStop(1, 'rgba(4, 8, 15, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, sy, sw, sh);
+  }
+
+  for (let i = 0; i < 70; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const len = 18 + rand() * 65;
+    const ang = (rand() - 0.5) * 0.45;
+    ctx.strokeStyle = `rgba(148, 188, 224, ${0.09 + rand() * 0.12})`;
+    ctx.lineWidth = 1 + rand() * 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(ang) * len, y + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  tex.needsUpdate = true;
+  sharedWallDetailTex = tex;
+  return tex;
+}
+
+/**
  * Enhances a main-level MeshStandardMaterial / MeshPhysicalMaterial with world-space triplanar
- * cyberpunk grime, rust streaks, damp stains, oil puddles, panel seam dirt, and realistic
- * wet/matte PBR roughness contrast — completely immune to stretched or missing Blender UVs.
+ * cyberpunk bulkhead armor plating, recessed cyan/amber conduit accents, weathered grime,
+ * oil puddles, and realistic wet/matte PBR roughness contrast — harmonizing the general lab
+ * room with the panoramic observation window loading screen.
  */
 export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
   sourceMat: T,
@@ -213,27 +466,30 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
   mat.userData.grimeRole = role;
 
   if (role === 'floor') {
-    // Rich weathered industrial deck base that still reflects cyan/magenta lab lighting
-    mat.roughness = Math.max(mat.roughness, 0.76);
-    mat.metalness = Math.max(mat.metalness, 0.18);
-    mat.envMapIntensity = 1.45;
+    mat.roughness = Math.max(mat.roughness, 0.72);
+    mat.metalness = Math.max(mat.metalness, 0.26);
+    mat.envMapIntensity = 1.55;
   } else if (role === 'wall') {
-    mat.roughness = Math.max(mat.roughness, 0.78);
-    mat.metalness = Math.max(mat.metalness, 0.16);
-    mat.envMapIntensity = 1.25;
-  } else if (role === 'machinery') {
-    mat.roughness = Math.max(mat.roughness, 0.52);
-    mat.metalness = Math.max(mat.metalness, 0.42);
+    mat.roughness = Math.max(mat.roughness, 0.62);
+    mat.metalness = Math.max(mat.metalness, 0.36);
     mat.envMapIntensity = 1.45;
+  } else if (role === 'machinery') {
+    mat.roughness = Math.max(mat.roughness, 0.44);
+    mat.metalness = Math.max(mat.metalness, 0.54);
+    mat.envMapIntensity = 1.55;
   }
 
-  const cacheKey = `cyberpunk-grime-${role}-v2`;
+  const cacheKey = `cyberpunk-grime-${role}-v3`;
   mat.customProgramCacheKey = () => cacheKey;
   const floorDetailTex = role === 'floor' ? getWorldFloorDetailTexture() : null;
+  const wallDetailTex = role === 'wall' ? getWorldWallCyberpunkTexture() : null;
 
   mat.onBeforeCompile = (shader) => {
     if (floorDetailTex) {
       shader.uniforms.uFloorDetailMap = { value: floorDetailTex };
+    }
+    if (wallDetailTex) {
+      shader.uniforms.uWallDetailMap = { value: wallDetailTex };
     }
 
     shader.vertexShader = shader.vertexShader
@@ -266,17 +522,17 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
           {
             vec2 wp = vGrimeWorldPos.xz;
 
-            // Sample high-res 1024px tileable concrete/scuff/crack/grease grime texture in world space (zero UV stretch)
+            // Sample crisp 1024px cyberpunk armored deck texture in world space (zero UV stretch)
             vec3 detailA = texture2D(uFloorDetailMap, wp * 0.145).rgb;
             vec3 detailB = texture2D(uFloorDetailMap, wp * 0.068 + vec2(0.37, 0.61)).rgb;
-            vec3 floorDetail = mix(detailA, detailB, 0.35);
+            vec3 floorDetail = mix(detailA, detailB, 0.30);
 
-            // Multi-scale non-repeating dirt, heavy foot-traffic soot & oil stains across the whole lab
+            // Multi-scale non-repeating soot, foot-traffic wear & damp grime
             float macroGrime = grimeFbm(wp * 0.13 + vec2(3.1, -7.4));
             float midDirt = grimeFbm(wp * 0.48 + vec2(-11.2, 4.8));
             float fineGrit = grimeNoise2D(wp * 3.4);
 
-            // Damp oil puddles (localized dark glossy slicks reflecting neon lights)
+            // Glossy wet oil puddles reflecting cyberpunk neon lighting
             float puddleNoise = grimeFbm(wp * 0.20 + vec2(19.4, 8.2));
             float puddleMask = smoothstep(0.49, 0.67, puddleNoise);
 
@@ -286,33 +542,33 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
               smoothstep(31.5, 37.8, wp.x) +
               smoothstep(-8.2, -12.6, wp.y) +
               smoothstep(8.2, 12.6, wp.y) * step(wp.y, 13.5);
-            edgeDirt = clamp(edgeDirt * 0.92, 0.0, 1.0);
+            edgeDirt = clamp(edgeDirt * 0.88, 0.0, 1.0);
 
-            // Base weathered concrete modulated strongly by crisp world-space grime detail
-            vec3 normBase = mix(vec3(0.30, 0.34, 0.40), diffuseColor.rgb * 0.62, 0.45);
-            vec3 baseTone = normBase * (floorDetail * 1.65) * (0.76 + 0.34 * fineGrit);
+            // Deep midnight-slate steel deck base harmonized with the window loading screen (#091223)
+            vec3 cyberDeckBase = mix(vec3(0.11, 0.16, 0.24), diffuseColor.rgb * 0.36 + vec3(0.04, 0.07, 0.12), 0.35);
+            vec3 baseTone = cyberDeckBase * (0.45 + floorDetail * 2.15) * (0.80 + 0.28 * fineGrit);
 
-            vec3 sootCol = vec3(0.022, 0.028, 0.038);
-            vec3 rustStain = vec3(0.20, 0.095, 0.042);
-            vec3 oilSheen = vec3(0.018, 0.042, 0.062);
+            vec3 sootCol = vec3(0.015, 0.024, 0.040);
+            vec3 rustStain = vec3(0.16, 0.082, 0.042);
+            vec3 oilSheen = vec3(0.014, 0.040, 0.068);
 
             float dirtFactor = clamp(
-              smoothstep(0.26, 0.72, macroGrime) * 0.68 +
-              smoothstep(0.35, 0.80, midDirt) * 0.34 +
-              edgeDirt * 0.58,
+              smoothstep(0.30, 0.75, macroGrime) * 0.56 +
+              smoothstep(0.38, 0.82, midDirt) * 0.28 +
+              edgeDirt * 0.52,
               0.0,
-              0.92
+              0.84
             );
-            float rustPatch = smoothstep(0.52, 0.76, grimeFbm(wp * 0.32 + vec2(-5.7, 22.1))) * 0.62;
+            float rustPatch = smoothstep(0.56, 0.78, grimeFbm(wp * 0.32 + vec2(-5.7, 22.1))) * 0.48;
 
             vec3 col = mix(baseTone, sootCol, dirtFactor);
-            col = mix(col, rustStain, rustPatch * (0.45 + edgeDirt * 0.55));
-            col = mix(col, oilSheen, puddleMask * 0.65);
+            col = mix(col, rustStain, rustPatch * (0.38 + edgeDirt * 0.55));
+            col = mix(col, oilSheen, puddleMask * 0.62);
 
-            // Subtle iridescent cyan/magenta oil-film sheen inside wet slicks
+            // Iridescent cyan/magenta neon oil-film sheen inside wet puddles
             float iridWave = sin(wp.x * 2.4 + wp.y * 1.9 + puddleNoise * 10.0);
-            vec3 iridTint = mix(vec3(0.07, 0.28, 0.38), vec3(0.30, 0.08, 0.28), 0.5 + 0.5 * iridWave);
-            col += iridTint * puddleMask * 0.18;
+            vec3 iridTint = mix(vec3(0.08, 0.34, 0.48), vec3(0.34, 0.09, 0.34), 0.5 + 0.5 * iridWave);
+            col += iridTint * puddleMask * 0.22;
 
             diffuseColor.rgb = col;
           }`
@@ -325,8 +581,19 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             float rDetail = texture2D(uFloorDetailMap, rwp * 0.145).r;
             float rPuddle = smoothstep(0.48, 0.66, grimeFbm(rwp * 0.20 + vec2(19.4, 8.2)));
             float rDust = grimeFbm(rwp * 0.55 + vec2(-8.3, 14.1));
-            // Sharp contrast between dry dusty/grimy concrete (0.85-0.94) and glossy wet puddles (0.07)
-            roughnessFactor = mix(clamp(0.64 + rDust * 0.26 + (0.5 - rDetail) * 0.22, 0.45, 0.96), 0.07, rPuddle);
+            roughnessFactor = mix(clamp(0.56 + rDust * 0.28 + (0.45 - rDetail) * 0.24, 0.38, 0.94), 0.06, rPuddle);
+          }`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            // Subtle recessed cyan data-grid glow in deck seam intersections across the main lab floor
+            vec2 gCell = abs(fract(vGrimeWorldPos.xz * 0.145) - 0.5);
+            float seamPulse = smoothstep(0.488, 0.499, max(gCell.x, gCell.y));
+            float nodeCorner = smoothstep(0.42, 0.50, min(gCell.x, gCell.y));
+            float wearBreak = smoothstep(0.28, 0.72, grimeFbm(vGrimeWorldPos.xz * 0.22 + vec2(2.3, 7.1)));
+            totalEmissiveRadiance += vec3(0.06, 0.32, 0.52) * (seamPulse * 0.09 + nodeCorner * 0.22) * wearBreak;
           }`
         );
     } else if (role === 'wall') {
@@ -334,6 +601,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
         .replace(
           '#include <common>',
           `#include <common>
+          uniform sampler2D uWallDetailMap;
           varying vec3 vGrimeWorldPos;
           varying vec3 vGrimeWorldNormal;
           ${GLSL_GRIME_NOISE}`
@@ -342,45 +610,53 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
           '#include <color_fragment>',
           `#include <color_fragment>
           {
-            // Triplanar projection coordinates along dominant wall face
+            // Triplanar projection coordinates along dominant wall/ceiling face
             vec3 an = abs(vGrimeWorldNormal);
+            bool isCeilingOrHorizontal = an.y > 0.72;
             vec2 wallUV = an.x > an.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy;
-            if (an.y > 0.72) wallUV = vGrimeWorldPos.xz;
+            if (isCeilingOrHorizontal) wallUV = vGrimeWorldPos.xz;
             float hY = vGrimeWorldPos.y;
 
-            // Architectural metal/concrete bulkhead panel seams (3.2m x 2.8m)
-            vec2 panelF = abs(fract(vec2(wallUV.x * 0.31, hY * 0.35)) - 0.5);
-            float panelSeam = 1.0 - smoothstep(0.478, 0.498, max(panelF.x, panelF.y));
+            // Sample high-res cyberpunk bulkhead armor texture in world space (zero stretching)
+            vec2 sampleUV = isCeilingOrHorizontal ? wallUV * 0.16 : vec2(wallUV.x * 0.20, hY * 0.22);
+            vec3 wallTex = texture2D(uWallDetailMap, sampleUV).rgb;
 
-            // Baseboard splash-grime & boot scuff band (Y: 0 .. 1.9m)
+            // Baseboard splash-grime & lower scuffed armor band (Y: 0 .. 1.8m)
             float floorBandNoise = grimeFbm(vec2(wallUV.x * 0.45, hY * 0.9));
-            float lowerGrime = smoothstep(2.15, -0.1, hY + (floorBandNoise - 0.5) * 1.15);
+            float lowerGrime = isCeilingOrHorizontal ? 0.0 : smoothstep(2.0, -0.1, hY + (floorBandNoise - 0.5) * 1.0);
 
-            // Ceiling water leaks & vertical rust-oil drip streaks descending from top
+            // Overhead water leaks & vertical rust-oil drip streaks descending from ceiling
             float streakCol = grimeFbm(vec2(wallUV.x * 1.65, hY * 0.16 + 4.2));
             float fineDrip = grimeNoise2D(vec2(wallUV.x * 5.2, hY * 0.22));
-            float topLeakMask = smoothstep(2.8, 8.9, hY + (streakCol - 0.45) * 4.2);
-            float dripStreaks = smoothstep(0.46, 0.74, streakCol * 0.72 + fineDrip * 0.35) * topLeakMask;
+            float topLeakMask = isCeilingOrHorizontal ? 0.0 : smoothstep(3.2, 8.9, hY + (streakCol - 0.45) * 4.0);
+            float dripStreaks = smoothstep(0.48, 0.76, streakCol * 0.72 + fineDrip * 0.35) * topLeakMask;
 
-            // Broad patchy damp soot & concrete weathering
-            float wallNoise = grimeFbm(wallUV * 0.32 + vec2(9.2, -3.5));
-            float microGrain = grimeNoise2D(wallUV * 4.5);
+            // Broad patchy cyberpunk weathering & brushed grain
+            float wallNoise = grimeFbm(wallUV * 0.30 + vec2(9.2, -3.5));
+            float microGrain = grimeNoise2D(wallUV * 4.8);
 
-            vec3 cleanCol = diffuseColor.rgb;
-            // Ensure very dark materials still show readable industrial texture contrast
-            vec3 weatheredBase = mix(cleanCol * 0.72, cleanCol * 1.18 + vec3(0.02, 0.028, 0.04), microGrain * 0.5 + wallNoise * 0.5);
-            vec3 sootDark = vec3(0.018, 0.022, 0.032);
-            vec3 rustColor = vec3(0.19, 0.088, 0.042);
-            vec3 dampMossTint = vec3(0.035, 0.068, 0.062);
+            // Harmonized midnight-navy cyberpunk steel palette matching the observation window loading screen
+            vec3 cyberWallBase = isCeilingOrHorizontal
+              ? vec3(0.055, 0.088, 0.145)
+              : mix(vec3(0.095, 0.148, 0.235), diffuseColor.rgb * 0.28 + vec3(0.05, 0.08, 0.14), 0.30);
+
+            vec3 weatheredBase = cyberWallBase * (0.42 + wallTex * 2.35) * (0.84 + 0.24 * microGrain);
+            vec3 sootDark = vec3(0.012, 0.020, 0.036);
+            vec3 rustColor = vec3(0.17, 0.082, 0.040);
+            vec3 dampCyanTint = vec3(0.026, 0.068, 0.092);
 
             vec3 col = weatheredBase;
-            col = mix(col, sootDark, clamp(lowerGrime * 0.72 + smoothstep(0.45, 0.85, wallNoise) * 0.38, 0.0, 0.82));
-            col = mix(col, dampMossTint, lowerGrime * smoothstep(0.42, 0.75, floorBandNoise) * 0.45);
-            col = mix(col, rustColor, dripStreaks * 0.68);
-            col = mix(col, sootDark, dripStreaks * 0.32);
+            col = mix(col, sootDark, clamp(lowerGrime * 0.62 + smoothstep(0.48, 0.86, wallNoise) * 0.32, 0.0, 0.76));
+            col = mix(col, dampCyanTint, lowerGrime * smoothstep(0.42, 0.75, floorBandNoise) * 0.38);
+            col = mix(col, rustColor, dripStreaks * 0.56);
+            col = mix(col, sootDark, dripStreaks * 0.28);
 
-            // Grime packed into panel seams
-            col *= mix(0.32, 1.0, panelSeam);
+            // Recessed dark dado rail channel at Y ~ 1.42m framing the glowing cyan filament
+            if (!isCeilingOrHorizontal) {
+              float dadoGroove = 1.0 - smoothstep(0.08, 0.14, abs(hY - 1.42));
+              float upperBeam = 1.0 - smoothstep(0.12, 0.20, abs(hY - 7.95));
+              col = mix(col, vec3(0.012, 0.020, 0.035), clamp(dadoGroove * 0.85 + upperBeam * 0.75, 0.0, 0.88));
+            }
 
             diffuseColor.rgb = col;
           }`
@@ -390,12 +666,39 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
           `#include <roughnessmap_fragment>
           {
             vec3 ran = abs(vGrimeWorldNormal);
+            bool rIsHoriz = ran.y > 0.72;
             vec2 ruv = ran.x > ran.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy;
-            if (ran.y > 0.72) ruv = vGrimeWorldPos.xz;
+            if (rIsHoriz) ruv = vGrimeWorldPos.xz;
+            vec2 rTexUV = rIsHoriz ? ruv * 0.16 : vec2(ruv.x * 0.20, vGrimeWorldPos.y * 0.22);
+            float rPanel = texture2D(uWallDetailMap, rTexUV).b;
             float rStreak = grimeFbm(vec2(ruv.x * 1.65, vGrimeWorldPos.y * 0.16 + 4.2));
-            float rDamp = smoothstep(0.55, 0.76, rStreak) * smoothstep(2.5, 8.8, vGrimeWorldPos.y);
+            float rDamp = rIsHoriz ? 0.0 : smoothstep(0.55, 0.76, rStreak) * smoothstep(2.5, 8.8, vGrimeWorldPos.y);
             float rBase = grimeFbm(ruv * 0.45);
-            roughnessFactor = mix(0.62 + rBase * 0.30, 0.24, rDamp);
+            roughnessFactor = mix(clamp(0.44 + rBase * 0.34 + (0.4 - rPanel) * 0.22, 0.34, 0.88), 0.18, rDamp);
+          }`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          {
+            vec3 ean = abs(vGrimeWorldNormal);
+            if (ean.y < 0.45) {
+              float wallCoord = ean.x > ean.z ? vGrimeWorldPos.z : vGrimeWorldPos.x;
+              float ey = vGrimeWorldPos.y;
+              float gritFade = 0.62 + 0.38 * grimeNoise2D(vec2(wallCoord * 0.85, ey * 1.5));
+
+              // Electric cyan recessed dado conduit strip (Y = 1.42m) with modular panel breaks
+              float cyanLine = 1.0 - smoothstep(0.016, 0.036, abs(ey - 1.42));
+              float cyanSeg = smoothstep(0.04, 0.09, abs(fract(wallCoord * 0.20) - 0.5));
+              vec3 cyanGlow = vec3(0.14, 0.70, 0.98) * cyanLine * cyanSeg * gritFade * 0.78;
+
+              // Subtle industrial amber telemetry dashes along upper bulkhead beam (Y = 7.95m)
+              float amberLine = 1.0 - smoothstep(0.022, 0.046, abs(ey - 7.95));
+              float amberDash = step(0.68, fract(wallCoord * 0.25));
+              vec3 amberGlow = vec3(0.96, 0.58, 0.06) * amberLine * amberDash * gritFade * 0.65;
+
+              totalEmissiveRadiance += cyanGlow + amberGlow;
+            }
           }`
         );
     } else if (role === 'machinery') {
@@ -415,17 +718,18 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             vec2 muv = an.y > 0.65 ? vGrimeWorldPos.xz : (an.x > an.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy);
             float grease = grimeFbm(muv * 0.95 + vec2(4.7, -9.1));
             float scratches = grimeNoise2D(vec2(muv.x * 12.0, muv.y * 2.2));
-            float scratchLine = smoothstep(0.86, 0.96, scratches) * smoothstep(0.35, 0.75, grease);
+            float scratchLine = smoothstep(0.84, 0.96, scratches) * smoothstep(0.32, 0.75, grease);
             float lowGrease = smoothstep(1.35, 0.0, vGrimeWorldPos.y);
 
-            vec3 col = diffuseColor.rgb;
-            vec3 grimeTint = vec3(0.025, 0.032, 0.044);
-            vec3 rustEdge = vec3(0.22, 0.10, 0.045);
-            vec3 bareSteel = vec3(0.42, 0.48, 0.56);
+            // Cohesive gunmetal-slate cyberpunk chassis matching the lab armor & loading screen
+            vec3 col = mix(diffuseColor.rgb * 0.72, vec3(0.095, 0.145, 0.225), 0.42);
+            vec3 grimeTint = vec3(0.016, 0.024, 0.038);
+            vec3 rustEdge = vec3(0.20, 0.095, 0.042);
+            vec3 bareSteel = vec3(0.44, 0.56, 0.68);
 
-            col = mix(col, grimeTint, clamp(smoothstep(0.46, 0.84, grease) * 0.46 + lowGrease * 0.45, 0.0, 0.72));
-            col = mix(col, rustEdge, lowGrease * smoothstep(0.5, 0.8, grease) * 0.42);
-            col = mix(col, bareSteel, scratchLine * 0.35);
+            col = mix(col, grimeTint, clamp(smoothstep(0.46, 0.84, grease) * 0.46 + lowGrease * 0.42, 0.0, 0.70));
+            col = mix(col, rustEdge, lowGrease * smoothstep(0.52, 0.82, grease) * 0.36);
+            col = mix(col, bareSteel, scratchLine * 0.38);
             diffuseColor.rgb = col;
           }`
         )
@@ -436,7 +740,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             vec3 ran = abs(vGrimeWorldNormal);
             vec2 ruv = ran.y > 0.65 ? vGrimeWorldPos.xz : (ran.x > ran.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy);
             float rGrease = grimeFbm(ruv * 0.95 + vec2(4.7, -9.1));
-            roughnessFactor = clamp(0.32 + rGrease * 0.48, 0.22, 0.88);
+            roughnessFactor = clamp(0.28 + rGrease * 0.46, 0.20, 0.84);
           }`
         );
     } else if (role === 'glass') {
@@ -455,7 +759,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             float edgeY = smoothstep(2.2, 0.1, vGrimeWorldPos.y) + smoothstep(7.2, 9.3, vGrimeWorldPos.y);
             float streak = grimeFbm(vec2(vGrimeWorldPos.x * 1.4, vGrimeWorldPos.y * 0.35));
             float smudge = clamp(edgeY * 0.65 + smoothstep(0.62, 0.86, streak) * 0.22, 0.0, 0.65);
-            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.28, 0.36, 0.40), smudge * 0.45);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.36, 0.48), smudge * 0.45);
             diffuseColor.a = clamp(diffuseColor.a + smudge * 0.14, 0.08, 0.52);
           }`
         );

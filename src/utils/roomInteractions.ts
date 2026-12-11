@@ -105,6 +105,8 @@ export interface TrainingRoomController {
 
 export interface DynamicTrashCube {
   mesh: THREE.Object3D;
+  shadowMesh: THREE.Mesh;
+  active: boolean;
   isOriginal: boolean;
   variantId: number;
   variantLabel: string;
@@ -139,6 +141,7 @@ export interface TrashSpitResult {
 export interface TrashCollectionController {
   root: THREE.Object3D;
   spawnPos: THREE.Vector3;
+  scrapHoleCenter: THREE.Vector3;
   floorY: number;
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   spawnTrashCube: () => boolean;
@@ -160,6 +163,10 @@ export interface TrashCollectionController {
       onWallBounce?: () => void;
       onChuteAutoSpawn?: () => void;
       trashManMouthWorldPos?: THREE.Vector3;
+      trashManWorldPos?: THREE.Vector3;
+      trashManForwardDir?: THREE.Vector3;
+      spitAimDir?: THREE.Vector3;
+      isPilotingTrashMan?: boolean;
     }
   ) => void;
   reset: () => void;
@@ -168,6 +175,26 @@ export interface TrashCollectionController {
   getActiveTrashCount: () => number;
   getTotalTrashCount: () => number;
   getMaxTrashCount: () => number;
+  dispose: () => void;
+}
+
+export interface WaterBotTargetStatus {
+  label: string;
+  hpRatio: number;
+  knocked: boolean;
+}
+
+export interface WaterBotScoreboardSnapshot {
+  targets: WaterBotTargetStatus[];
+  dummiesDown: number;
+  totalDummies: number;
+  totalKnockdowns: number;
+  attackMode: 'hose' | 'balloon';
+  certified: boolean;
+}
+
+export interface WaterBotScoreboardController {
+  update: (snapshot: WaterBotScoreboardSnapshot) => void;
   dispose: () => void;
 }
 
@@ -2744,6 +2771,10 @@ export function prepareTrashCollectionRoom(
   alignRoomByAnchor(roomRoot, roomSpawnerWorldPos, parentRoot);
 
   const MAX_TRASH_CUBES = 5;
+  const TRASH_GRAVITY = 18.5;
+  const SPIT_LAUNCH_SPEED = 30.5;
+  const SPIT_UPWARD_BOOST = 3.4;
+  const EAT_REACH_RANGE = 8.2;
 
   const ownedMaterials: THREE.Material[] = [];
   const ownedTextures: THREE.Texture[] = [];
@@ -2757,7 +2788,7 @@ export function prepareTrashCollectionRoom(
     roughness: 0.72,
     metalness: 0.28,
     side: THREE.DoubleSide,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.25,
   });
   ownedMaterials.push(chamberMat);
 
@@ -2765,11 +2796,11 @@ export function prepareTrashCollectionRoom(
     name: 'TrashHopperSteelMat',
     color: new THREE.Color('#334155'),
     emissive: new THREE.Color('#38bdf8'),
-    emissiveIntensity: 0.08,
+    emissiveIntensity: 0.12,
     roughness: 0.42,
     metalness: 0.68,
     side: THREE.DoubleSide,
-    envMapIntensity: 1.35,
+    envMapIntensity: 1.4,
   });
   ownedMaterials.push(hopperMat);
 
@@ -2779,7 +2810,7 @@ export function prepareTrashCollectionRoom(
     roughness: 0.48,
     metalness: 0.62,
     side: THREE.DoubleSide,
-    envMapIntensity: 1.3,
+    envMapIntensity: 1.35,
   });
   ownedMaterials.push(chuteRampMat);
 
@@ -2787,7 +2818,7 @@ export function prepareTrashCollectionRoom(
     name: 'ScrapHoleDisposalMat',
     color: new THREE.Color('#1c1917'),
     emissive: new THREE.Color('#f59e0b'),
-    emissiveIntensity: 0.85,
+    emissiveIntensity: 0.9,
     roughness: 0.35,
     metalness: 0.4,
     side: THREE.DoubleSide,
@@ -2801,7 +2832,7 @@ export function prepareTrashCollectionRoom(
     map: scrapTex,
     roughness: 0.58,
     metalness: 0.46,
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
     envMapIntensity: 1.25,
   });
   ownedMaterials.push(scrapCubeMat);
@@ -2814,29 +2845,91 @@ export function prepareTrashCollectionRoom(
   const trashSpawnerPos = new THREE.Vector3(18.73, 8.2, -28.19);
   const scrapHoleCenter = new THREE.Vector3(7.91, 2.03, -52.31);
   let scrapHoleWallBox = new THREE.Box3(
-    new THREE.Vector3(4.0, 0.2, -53.6),
-    new THREE.Vector3(11.8, 6.2, -51.1)
+    new THREE.Vector3(3.8, 0.0, -53.8),
+    new THREE.Vector3(12.0, 6.4, -50.9)
   );
+
+  const scoreboardBodyMat = new THREE.MeshStandardMaterial({
+    name: 'TrashScoreboardBodyMat',
+    color: new THREE.Color('#1e293b'),
+    roughness: 0.44,
+    metalness: 0.62,
+    envMapIntensity: 1.25,
+  });
+  ownedMaterials.push(scoreboardBodyMat);
+
+  const trashSbCanvas = document.createElement('canvas');
+  trashSbCanvas.width = 512;
+  trashSbCanvas.height = 424;
+  const trashSbCtx = trashSbCanvas.getContext('2d')!;
+  const trashSbTex = new THREE.CanvasTexture(trashSbCanvas);
+  trashSbTex.colorSpace = THREE.SRGBColorSpace;
+  trashSbTex.anisotropy = 4;
+  ownedTextures.push(trashSbTex);
+
+  const trashSbScreenMat = new THREE.MeshBasicMaterial({
+    name: 'TrashScoreboardScreenMat',
+    map: trashSbTex,
+    color: new THREE.Color('#ffffff'),
+  });
+  ownedMaterials.push(trashSbScreenMat);
+
+  // Soft radial contact shadow texture for grounded trash models (zero dynamic shadow-map overhead)
+  const contactShadowCanvas = document.createElement('canvas');
+  contactShadowCanvas.width = 64;
+  contactShadowCanvas.height = 64;
+  const csCtx = contactShadowCanvas.getContext('2d')!;
+  const csGrad = csCtx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  csGrad.addColorStop(0, 'rgba(2, 6, 23, 0.72)');
+  csGrad.addColorStop(0.58, 'rgba(2, 6, 23, 0.34)');
+  csGrad.addColorStop(1, 'rgba(2, 6, 23, 0.0)');
+  csCtx.fillStyle = csGrad;
+  csCtx.fillRect(0, 0, 64, 64);
+  const contactShadowTex = new THREE.CanvasTexture(contactShadowCanvas);
+  ownedTextures.push(contactShadowTex);
+
+  const contactShadowGeo = new THREE.CircleGeometry(1.22, 16);
+  contactShadowGeo.rotateX(-Math.PI / 2);
+  ownedGeometries.push(contactShadowGeo);
+
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    name: 'TrashContactShadowMat',
+    map: contactShadowTex,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  ownedMaterials.push(contactShadowMat);
+
+  let trashScoreboardObj: THREE.Object3D | null = null;
+  let trashScoreboardScreen: THREE.Mesh | null = null;
+  let lastTrashSbSig = '';
 
   const trashChuteMeshes: THREE.Object3D[] = [];
   const trashCubes: DynamicTrashCube[] = [];
   let sharedTrashGeo: THREE.BufferGeometry | null = null;
-  let originalTrashScale = new THREE.Vector3(1, 1, 1);
-  let initialTrashLocalPos = new THREE.Vector3(18.65, 1.73, -28.15);
+  const originalTrashScale = new THREE.Vector3(1, 1, 1);
+  const initialTrashLocalPos = new THREE.Vector3(18.65, 1.73, -28.15);
   let recycledCount = 0;
   const storedScrapVariants: number[] = [];
   let nextVariantCursor = 0;
   let scrapHoleFlash = 0;
   let chuteDispenseFlash = 0;
-  const CHUTE_AUTO_SPAWN_INTERVAL = 2.4;
-  let autoSpawnTimer = 1.2;
+  const CHUTE_AUTO_SPAWN_INTERVAL = 1.8;
+  let autoSpawnTimer = 0.9;
 
   roomRoot.updateMatrixWorld(true);
   const roomOriginWorld = new THREE.Vector3();
   roomRoot.getWorldPosition(roomOriginWorld);
 
+  const staticRoomMeshes: THREE.Object3D[] = [];
+
   roomRoot.traverse((obj) => {
     const lower = (obj.name || '').toLowerCase();
+    const compact = lower.replace(/[^a-z0-9]/g, '');
 
     if (lower === 'drone-spawn' || lower === 'drone_spawn') {
       const wp = new THREE.Vector3();
@@ -2864,12 +2957,11 @@ export function prepareTrashCollectionRoom(
 
     if (!(obj instanceof THREE.Mesh) || !obj.visible) return;
 
-    obj.castShadow = true;
+    obj.castShadow = false;
     obj.receiveShadow = true;
 
     if (lower.includes('plane')) {
       obj.material = chamberMat;
-      obj.castShadow = false;
       const box = new THREE.Box3().setFromObject(obj);
       if (!box.isEmpty()) {
         floorY = box.min.y;
@@ -2884,19 +2976,22 @@ export function prepareTrashCollectionRoom(
         bounds.minZ = box.min.z + 2.0;
         bounds.maxZ = box.max.z - 1.8;
       }
+      staticRoomMeshes.push(obj);
     } else if (lower.includes('scrap dump') || lower.includes('scrap_dump') || lower === 'cube005' || lower === 'cube.005') {
       obj.material = chuteRampMat;
+      staticRoomMeshes.push(obj);
     } else if (lower === 'scrap_hole' || lower === 'scrap hole' || (lower.includes('scrap') && lower.includes('hole'))) {
       obj.material = scrapHoleMat;
       const box = new THREE.Box3().setFromObject(obj);
       if (!box.isEmpty()) {
         box.getCenter(scrapHoleCenter);
-        // Exact scrap hole wall opening: thin Z panel expanded slightly along Z so touching the wall deletes immediately
+        // Slightly forgiving scrap hole wall panel so aimed throws register cleanly
         scrapHoleWallBox = new THREE.Box3(
-          new THREE.Vector3(box.min.x - 0.35, box.min.y - 0.35, box.min.z - 1.4),
-          new THREE.Vector3(box.max.x + 0.35, box.max.y + 0.35, box.max.z + 1.25)
+          new THREE.Vector3(box.min.x - 0.55, box.min.y - 0.55, box.min.z - 1.6),
+          new THREE.Vector3(box.max.x + 0.55, box.max.y + 0.55, box.max.z + 1.45)
         );
       }
+      staticRoomMeshes.push(obj);
     } else if (lower === 'trash') {
       const clonedGeo = obj.geometry.clone();
       sharedTrashGeo = clonedGeo;
@@ -2911,10 +3006,49 @@ export function prepareTrashCollectionRoom(
       obj.material = hopperMat;
       obj.userData.isTrashChute = true;
       trashChuteMeshes.push(obj);
+      staticRoomMeshes.push(obj);
+    } else if (compact === 'trashscoreboard' || (lower.includes('trash') && lower.includes('scoreboard')) || lower.includes('scoreboard')) {
+      obj.material = scoreboardBodyMat;
+      trashScoreboardObj = obj;
+      staticRoomMeshes.push(obj);
     } else {
       obj.material = hopperMat;
+      staticRoomMeshes.push(obj);
     }
   });
+
+  // Mount illuminated screen onto "trash scoreboard" facing +X into the recycling bay
+  if (trashScoreboardObj) {
+    roomRoot.updateMatrixWorld(true);
+    const sbBox = new THREE.Box3().setFromObject(trashScoreboardObj);
+    if (!sbBox.isEmpty()) {
+      const sbCenter = new THREE.Vector3();
+      const sbSize = new THREE.Vector3();
+      sbBox.getCenter(sbCenter);
+      sbBox.getSize(sbSize);
+      const screenW = Math.max(4.5, sbSize.z * 0.91);
+      const screenH = Math.max(3.5, sbSize.y * 0.89);
+      const sbScreenGeo = new THREE.PlaneGeometry(screenW, screenH);
+      ownedGeometries.push(sbScreenGeo);
+      const sbPlane = new THREE.Mesh(sbScreenGeo, trashSbScreenMat);
+      sbPlane.name = 'trash_scoreboard_screen';
+      const screenLocal = new THREE.Vector3(sbBox.max.x + 0.04, sbCenter.y, sbCenter.z);
+      roomRoot.worldToLocal(screenLocal);
+      sbPlane.position.copy(screenLocal);
+      sbPlane.rotation.y = Math.PI / 2;
+      sbPlane.userData.isHighlightHelper = true;
+      sbPlane.matrixAutoUpdate = false;
+      sbPlane.updateMatrix();
+      roomRoot.add(sbPlane);
+      trashScoreboardScreen = sbPlane;
+    }
+  }
+
+  // Freeze static room geometry matrices to skip redundant per-frame matrix updates
+  for (let i = 0; i < staticRoomMeshes.length; i++) {
+    staticRoomMeshes[i].updateMatrix();
+    staticRoomMeshes[i].matrixAutoUpdate = false;
+  }
 
   const resolvedTrashGeo: THREE.BufferGeometry = sharedTrashGeo ?? new THREE.BoxGeometry(2, 2, 2);
   if (!sharedTrashGeo) {
@@ -2928,25 +3062,25 @@ export function prepareTrashCollectionRoom(
     color: new THREE.Color('#27272a'),
     roughness: 0.55,
     metalness: 0.72,
-    envMapIntensity: 1.2,
+    envMapIntensity: 1.25,
   });
   const hazardYellowMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#eab308'),
     roughness: 0.48,
     metalness: 0.25,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.2,
   });
   const barrelOrangeMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#ea580c'),
     roughness: 0.46,
     metalness: 0.42,
-    envMapIntensity: 1.2,
+    envMapIntensity: 1.25,
   });
   const techSlateMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#1e293b'),
     roughness: 0.42,
     metalness: 0.65,
-    envMapIntensity: 1.3,
+    envMapIntensity: 1.35,
   });
   const techCyanGlowMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#38bdf8'),
@@ -2964,13 +3098,13 @@ export function prepareTrashCollectionRoom(
     color: new THREE.Color('#b45309'),
     roughness: 0.62,
     metalness: 0.58,
-    envMapIntensity: 1.1,
+    envMapIntensity: 1.15,
   });
   const canisterOliveMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#65a30d'),
     roughness: 0.44,
     metalness: 0.35,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.2,
   });
   const valveRedMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#dc2626'),
@@ -3087,7 +3221,6 @@ export function prepareTrashCollectionRoom(
         const cap = new THREE.Mesh(barrelCapGeo, darkIronMat);
         cap.position.set(0.38, 1.05, 0.22);
         g.add(cap);
-        // Slight industrial tilt for low-poly crushed silhouette
         g.rotation.z = 0.16;
         return g;
       },
@@ -3116,7 +3249,6 @@ export function prepareTrashCollectionRoom(
             g.add(rail);
           }
         }
-        // Loose tilted server hatch + bent antenna on top
         const lid = new THREE.Mesh(crateLidGeo, darkIronMat);
         lid.position.set(0.08, 0.86, 0.05);
         lid.rotation.set(0.16, 0.12, -0.22);
@@ -3146,7 +3278,6 @@ export function prepareTrashCollectionRoom(
         axle.position.z = 0.12;
         g.add(axle);
 
-        // Angled industrial gear attached to the axle
         const cogGroup = new THREE.Group();
         cogGroup.position.set(0.25, 0.18, 0.52);
         cogGroup.rotation.set(0.35, 0.25, 0);
@@ -3197,164 +3328,482 @@ export function prepareTrashCollectionRoom(
     },
   ];
 
-  const pickNextTrashVariant = (): number => {
-    const inRoom = new Set<number>();
-    for (const c of trashCubes) {
-      if (c.mesh.visible && !c.eating) {
-        inRoom.add(c.variantId);
+  // Pre-build a fixed 5-slot reusable object pool (1 per detailed variant, castShadow = false + contact shadow disc)
+  for (let vIdx = 0; vIdx < TRASH_VARIANT_DEFS.length; vIdx++) {
+    const def = TRASH_VARIANT_DEFS[vIdx];
+    const modelGroup = def.build();
+    modelGroup.name = `trash_variant_pool_${vIdx}`;
+    modelGroup.scale.copy(originalTrashScale);
+    modelGroup.visible = false;
+    modelGroup.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        child.castShadow = false;
+        child.receiveShadow = true;
+        child.frustumCulled = true;
+        child.userData.isTrashPoolItem = true;
+        if (child.geometry && !child.geometry.boundingSphere) {
+          child.geometry.computeBoundingSphere();
+        }
       }
-    }
-    const stored = new Set<number>(storedScrapVariants);
+    });
+    roomRoot.add(modelGroup);
 
-    // 1. Prefer a variant not currently in the room AND not stored in Trash-Man (guarantees 5 unique models!)
-    for (let step = 0; step < TRASH_VARIANT_DEFS.length; step++) {
-      const idx = (nextVariantCursor + step) % TRASH_VARIANT_DEFS.length;
-      if (!inRoom.has(idx) && !stored.has(idx)) {
-        nextVariantCursor = (idx + 1) % TRASH_VARIANT_DEFS.length;
-        return idx;
-      }
-    }
-    // 2. Fallback: prefer a variant not currently visible on the floor
-    for (let step = 0; step < TRASH_VARIANT_DEFS.length; step++) {
-      const idx = (nextVariantCursor + step) % TRASH_VARIANT_DEFS.length;
-      if (!inRoom.has(idx)) {
-        nextVariantCursor = (idx + 1) % TRASH_VARIANT_DEFS.length;
-        return idx;
-      }
-    }
-    const chosen = nextVariantCursor % TRASH_VARIANT_DEFS.length;
-    nextVariantCursor = (chosen + 1) % TRASH_VARIANT_DEFS.length;
-    return chosen;
-  };
+    const shadowMesh = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+    shadowMesh.name = `trash_contact_shadow_${vIdx}`;
+    shadowMesh.visible = false;
+    shadowMesh.castShadow = false;
+    shadowMesh.receiveShadow = false;
+    shadowMesh.userData.isHighlightHelper = true;
+    roomRoot.add(shadowMesh);
 
-  // Room-local industrial lighting + disposal pit amber glow + chute pulse light
-  const lightA = new THREE.PointLight(0xfef9c3, 34, 46, 1.4);
-  lightA.position.set(10.0, 8.0, -23.0);
-  lightA.userData.isHighlightHelper = true;
-  roomRoot.add(lightA);
+    trashCubes.push({
+      mesh: modelGroup,
+      shadowMesh,
+      active: false,
+      isOriginal: false,
+      variantId: vIdx,
+      variantLabel: def.label,
+      restPos: new THREE.Vector3(),
+      pos: new THREE.Vector3(),
+      prevWorldPos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      angVel: new THREE.Vector3(),
+      halfHeight: def.halfHeight,
+      eating: false,
+      eatProgress: 0,
+      isSpatProjectile: false,
+      edibleCooldown: 0,
+    });
+  }
 
-  const lightB = new THREE.PointLight(0x38bdf8, 28, 48, 1.4);
-  lightB.position.set(10.0, 7.8, -40.0);
-  lightB.userData.isHighlightHelper = true;
-  roomRoot.add(lightB);
+  // Efficient 2-light bay rig (reduced from 4 PointLights to 2):
+  // 1) Central warm-neutral bay key light covering spawn, chute, floor, and scoreboard
+  // 2) Warm amber accent light right at the scrap hole disposal opening
+  const bayMainLight = new THREE.PointLight(0xfefce8, 46, 62, 1.3);
+  bayMainLight.position.set(10.0, 8.2, -31.5);
+  bayMainLight.userData.isHighlightHelper = true;
+  bayMainLight.matrixAutoUpdate = false;
+  bayMainLight.updateMatrix();
+  roomRoot.add(bayMainLight);
 
-  const holeLight = new THREE.PointLight(0xf59e0b, 18, 22, 1.5);
-  holeLight.position.set(scrapHoleCenter.x, scrapHoleCenter.y + 0.5, scrapHoleCenter.z + 2.2);
+  const holeLight = new THREE.PointLight(0xf59e0b, 18, 24, 1.45);
+  const holeLightLocal = new THREE.Vector3(scrapHoleCenter.x, scrapHoleCenter.y + 0.55, scrapHoleCenter.z + 2.3);
+  roomRoot.worldToLocal(holeLightLocal);
+  holeLight.position.copy(holeLightLocal);
   holeLight.userData.isHighlightHelper = true;
+  holeLight.matrixAutoUpdate = false;
+  holeLight.updateMatrix();
   roomRoot.add(holeLight);
 
-  const chuteLight = new THREE.PointLight(0x38bdf8, 8, 14, 1.5);
-  const chuteLightLocal = trashSpawnerPos.clone();
-  roomRoot.worldToLocal(chuteLightLocal);
-  chuteLight.position.set(chuteLightLocal.x, chuteLightLocal.y - 0.6, chuteLightLocal.z);
-  chuteLight.userData.isHighlightHelper = true;
-  roomRoot.add(chuteLight);
+  // Diegetic 3D Gameplay Helpers (zero HUD clutter, zero runtime allocations):
+  // 1) Proximity floor ring highlighting the nearest edible trash item within reach
+  const edibleRingGeo = new THREE.RingGeometry(1.18, 1.46, 28);
+  edibleRingGeo.rotateX(-Math.PI / 2);
+  ownedGeometries.push(edibleRingGeo);
+  const edibleRingMat = new THREE.MeshBasicMaterial({
+    name: 'TrashEdibleTargetRingMat',
+    color: new THREE.Color('#38bdf8'),
+    transparent: true,
+    opacity: 0.72,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  ownedMaterials.push(edibleRingMat);
+  const edibleRingMesh = new THREE.Mesh(edibleRingGeo, edibleRingMat);
+  edibleRingMesh.name = 'trash_edible_target_ring';
+  edibleRingMesh.visible = false;
+  edibleRingMesh.userData.isHighlightHelper = true;
+  roomRoot.add(edibleRingMesh);
 
-  const getActiveTrashCount = (): number =>
-    trashCubes.filter((c) => c.mesh.visible && !c.eating).length;
+  // Reusable scratch vectors (zero per-frame GC allocations)
+  const _cubeWorld = new THREE.Vector3();
+  const _sampleWorld = new THREE.Vector3();
+  const _mouthLocal = new THREE.Vector3();
+  const _localSpawnTmp = new THREE.Vector3();
+  const _dropPosTmp = new THREE.Vector3();
+  const _velTmp = new THREE.Vector3();
+  const _angVelTmp = new THREE.Vector3();
+  const _dirTmp = new THREE.Vector3();
+  const _toHoleTmp = new THREE.Vector3();
+  const _mouthSpawnTmp = new THREE.Vector3();
+
+  const getActiveTrashCount = (): number => {
+    let count = 0;
+    for (let i = 0; i < trashCubes.length; i++) {
+      if (trashCubes[i].active && !trashCubes[i].eating) count += 1;
+    }
+    return count;
+  };
 
   const getTotalTrashCount = (): number => getActiveTrashCount() + storedScrapVariants.length;
 
-  const createTrashVariantAtWorld = (
+  const pickNextTrashVariant = (): number => {
+    // 1. Prefer a variant not currently active in the room AND not stored in Trash-Man (guarantees 5 unique models!)
+    for (let step = 0; step < trashCubes.length; step++) {
+      const idx = (nextVariantCursor + step) % trashCubes.length;
+      if (!trashCubes[idx].active && !storedScrapVariants.includes(idx)) {
+        nextVariantCursor = (idx + 1) % trashCubes.length;
+        return idx;
+      }
+    }
+    // 2. Fallback: any inactive slot
+    for (let step = 0; step < trashCubes.length; step++) {
+      const idx = (nextVariantCursor + step) % trashCubes.length;
+      if (!trashCubes[idx].active) {
+        nextVariantCursor = (idx + 1) % trashCubes.length;
+        return idx;
+      }
+    }
+    const chosen = nextVariantCursor % trashCubes.length;
+    nextVariantCursor = (chosen + 1) % trashCubes.length;
+    return chosen;
+  };
+
+  const deactivateSlot = (slot: DynamicTrashCube) => {
+    slot.active = false;
+    slot.eating = false;
+    slot.eatProgress = 0;
+    slot.isSpatProjectile = false;
+    slot.edibleCooldown = 0;
+    slot.mesh.visible = false;
+    slot.shadowMesh.visible = false;
+  };
+
+  const activateTrashSlotAtWorld = (
     worldPos: THREE.Vector3,
     vel: THREE.Vector3,
     angVel: THREE.Vector3,
     isSpatProjectile: boolean,
     explicitVariantId?: number
-  ): DynamicTrashCube => {
+  ): DynamicTrashCube | null => {
     roomRoot.updateMatrixWorld(true);
     roomRoot.getWorldPosition(roomOriginWorld);
-    const localPos = worldPos.clone();
-    roomRoot.worldToLocal(localPos);
+    _localSpawnTmp.copy(worldPos);
+    roomRoot.worldToLocal(_localSpawnTmp);
 
-    const variantId =
+    let chosenIdx =
       explicitVariantId !== undefined
-        ? ((explicitVariantId % TRASH_VARIANT_DEFS.length) + TRASH_VARIANT_DEFS.length) % TRASH_VARIANT_DEFS.length
+        ? ((explicitVariantId % trashCubes.length) + trashCubes.length) % trashCubes.length
         : pickNextTrashVariant();
-    const def = TRASH_VARIANT_DEFS[variantId];
-    const modelGroup = def.build();
-    modelGroup.name = `trash_variant_${variantId}_${Date.now()}_${trashCubes.length}`;
-    modelGroup.scale.copy(originalTrashScale);
-    modelGroup.position.copy(localPos);
-    modelGroup.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        child.castShadow = true;
-        child.receiveShadow = true;
-        child.frustumCulled = false;
-      }
-    });
-    roomRoot.add(modelGroup);
 
-    const cube: DynamicTrashCube = {
-      mesh: modelGroup,
-      isOriginal: false,
-      variantId,
-      variantLabel: def.label,
-      restPos: localPos.clone(),
-      pos: localPos.clone(),
-      prevWorldPos: worldPos.clone(),
-      vel: vel.clone(),
-      angVel: angVel.clone(),
-      halfHeight: def.halfHeight,
-      eating: false,
-      eatProgress: 0,
-      isSpatProjectile,
-      edibleCooldown: isSpatProjectile ? 0.25 : 0,
-    };
-    trashCubes.push(cube);
-    return cube;
+    if (trashCubes[chosenIdx].active) {
+      const fallbackIdx = trashCubes.findIndex((s) => !s.active);
+      if (fallbackIdx === -1) return null;
+      chosenIdx = fallbackIdx;
+    }
+
+    const slot = trashCubes[chosenIdx];
+    slot.active = true;
+    slot.restPos.copy(_localSpawnTmp);
+    slot.pos.copy(_localSpawnTmp);
+    slot.prevWorldPos.copy(worldPos);
+    slot.vel.copy(vel);
+    slot.angVel.copy(angVel);
+    slot.eating = false;
+    slot.eatProgress = 0;
+    slot.isSpatProjectile = isSpatProjectile;
+    slot.edibleCooldown = isSpatProjectile ? 0.22 : 0;
+
+    slot.mesh.scale.copy(originalTrashScale);
+    slot.mesh.position.copy(_localSpawnTmp);
+    slot.mesh.rotation.set(0, 0, slot.variantId === 1 ? 0.16 : 0);
+    slot.mesh.visible = true;
+
+    const localFloorY = floorY - roomOriginWorld.y;
+    slot.shadowMesh.position.set(_localSpawnTmp.x, localFloorY + 0.03, _localSpawnTmp.z);
+    slot.shadowMesh.scale.setScalar(1);
+    slot.shadowMesh.visible = true;
+
+    return slot;
+  };
+
+  // Subtle magnetic aim-assist when the player aims near the scrap hole opening
+  const computeAssistedSpitDir = (
+    mouthOrigin: THREE.Vector3,
+    rawAimDir: THREE.Vector3,
+    outDir: THREE.Vector3
+  ): void => {
+    outDir.copy(rawAimDir);
+    if (outDir.lengthSq() < 0.001) outDir.set(0, 0, -1);
+    outDir.normalize();
+
+    _toHoleTmp.subVectors(scrapHoleCenter, mouthOrigin);
+    const distToHole = _toHoleTmp.length();
+    if (distToHole > 1.5 && distToHole < 52) {
+      // Compensate slightly for ballistic drop over flight time
+      const flightTime = distToHole / SPIT_LAUNCH_SPEED;
+      _toHoleTmp.y += Math.max(0, 0.5 * TRASH_GRAVITY * flightTime * flightTime - SPIT_UPWARD_BOOST * flightTime);
+      _toHoleTmp.normalize();
+      const alignment = outDir.dot(_toHoleTmp);
+      if (alignment > 0.935) {
+        const assistWeight = THREE.MathUtils.clamp((alignment - 0.935) / 0.065, 0, 1) * 0.45;
+        outDir.lerp(_toHoleTmp, assistWeight).normalize();
+      }
+    }
+  };
+
+  const drawTrashScoreboard = (force = false) => {
+    const activeCount = getActiveTrashCount();
+    const charges = storedScrapVariants.length;
+    const targetGoal = 5;
+    const sig = `${recycledCount}|${charges}|${activeCount}`;
+    if (!force && sig === lastTrashSbSig) return;
+    lastTrashSbSig = sig;
+
+    const w = 1024;
+    const h = 848;
+    const goalMet = recycledCount >= targetGoal;
+
+    trashSbCtx.save();
+    trashSbCtx.scale(trashSbCanvas.width / w, trashSbCanvas.height / h);
+
+    // Background & outer border
+    trashSbCtx.fillStyle = '#090d16';
+    trashSbCtx.fillRect(0, 0, w, h);
+    trashSbCtx.strokeStyle = goalMet ? '#f59e0b' : '#eab308';
+    trashSbCtx.lineWidth = 6;
+    trashSbCtx.strokeRect(24, 24, w - 48, h - 48);
+
+    // Header banner
+    trashSbCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    trashSbCtx.fillRect(46, 44, w - 92, 108);
+    trashSbCtx.strokeStyle = goalMet ? 'rgba(245, 158, 11, 0.7)' : 'rgba(234, 179, 8, 0.55)';
+    trashSbCtx.lineWidth = 3;
+    trashSbCtx.strokeRect(46, 44, w - 92, 108);
+
+    trashSbCtx.textAlign = 'left';
+    trashSbCtx.fillStyle = '#f8fafc';
+    trashSbCtx.font = '800 38px "JetBrains Mono", monospace';
+    trashSbCtx.fillText('TRASH SCOREBOARD', 74, 95);
+    trashSbCtx.fillStyle = '#fde047';
+    trashSbCtx.font = '600 20px "JetBrains Mono", monospace';
+    trashSbCtx.fillText('TRASH-MAN · PLANTA DE RECICLAJE', 74, 132);
+
+    // Status badge
+    const badgeX = 710;
+    const badgeY = 66;
+    const badgeW = 244;
+    const badgeH = 64;
+    const statusLabel = goalMet ? 'CERTIFICADO' : charges > 0 ? 'CARGADO' : 'EN SERVICIO';
+    const badgeBg = goalMet
+      ? 'rgba(245, 158, 11, 0.24)'
+      : charges > 0
+        ? 'rgba(56, 189, 248, 0.22)'
+        : 'rgba(34, 197, 94, 0.16)';
+    const badgeBorder = goalMet ? '#fbbf24' : charges > 0 ? '#38bdf8' : '#4ade80';
+    trashSbCtx.fillStyle = badgeBg;
+    trashSbCtx.fillRect(badgeX, badgeY, badgeW, badgeH);
+    trashSbCtx.strokeStyle = badgeBorder;
+    trashSbCtx.lineWidth = 3;
+    trashSbCtx.strokeRect(badgeX, badgeY, badgeW, badgeH);
+    trashSbCtx.textAlign = 'center';
+    trashSbCtx.fillStyle = badgeBorder;
+    trashSbCtx.font = '800 23px "JetBrains Mono", monospace';
+    trashSbCtx.fillText(statusLabel, badgeX + badgeW / 2, badgeY + 41);
+
+    // Recycling Quota Progress Panel
+    trashSbCtx.fillStyle = 'rgba(10, 19, 34, 0.92)';
+    trashSbCtx.fillRect(46, 172, w - 92, 260);
+    trashSbCtx.strokeStyle = 'rgba(234, 179, 8, 0.45)';
+    trashSbCtx.lineWidth = 3;
+    trashSbCtx.strokeRect(46, 172, w - 92, 260);
+
+    const barX = 78;
+    const barW = w - 156;
+    const goalRatio = Math.max(0, Math.min(1, recycledCount / targetGoal));
+
+    trashSbCtx.textAlign = 'left';
+    trashSbCtx.fillStyle = '#94a3b8';
+    trashSbCtx.font = '700 22px "JetBrains Mono", monospace';
+    trashSbCtx.fillText('META DE CERTIFICACIÓN (SCRAP HOLE)', barX, 218);
+    trashSbCtx.textAlign = 'right';
+    trashSbCtx.fillStyle = goalMet ? '#fbbf24' : '#fde047';
+    trashSbCtx.font = '900 30px "JetBrains Mono", monospace';
+    trashSbCtx.fillText(`${recycledCount} / ${targetGoal} DESECHOS`, barX + barW, 220);
+
+    trashSbCtx.fillStyle = '#0f172a';
+    trashSbCtx.fillRect(barX, 238, barW, 38);
+    trashSbCtx.fillStyle = goalMet ? '#f59e0b' : '#eab308';
+    trashSbCtx.fillRect(barX, 238, Math.round(barW * goalRatio), 38);
+    trashSbCtx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    trashSbCtx.lineWidth = 2;
+    trashSbCtx.strokeRect(barX, 238, barW, 38);
+
+    // 5-Slot Chamber Capacity Visualizer
+    trashSbCtx.textAlign = 'left';
+    trashSbCtx.fillStyle = '#94a3b8';
+    trashSbCtx.font = '700 20px "JetBrains Mono", monospace';
+    trashSbCtx.fillText('CAPACIDAD DE CÁMARA (MÁX. 5 CUBOS)', barX, 322);
+
+    const slotGap = 16;
+    const slotW = Math.floor((barW - slotGap * (MAX_TRASH_CUBES - 1)) / MAX_TRASH_CUBES);
+    const slotY = 342;
+    const slotH = 62;
+    for (let i = 0; i < MAX_TRASH_CUBES; i++) {
+      const sx = barX + i * (slotW + slotGap);
+      let fill = '#0f172a';
+      let stroke = 'rgba(148, 163, 184, 0.35)';
+      let label = 'LIBRE';
+      let txtColor = '#64748b';
+      if (i < charges) {
+        fill = 'rgba(56, 189, 248, 0.25)';
+        stroke = '#38bdf8';
+        label = 'EN BOCA';
+        txtColor = '#7dd3fc';
+      } else if (i < charges + activeCount) {
+        fill = 'rgba(234, 179, 8, 0.22)';
+        stroke = '#facc15';
+        label = 'EN PISO';
+        txtColor = '#fde047';
+      }
+      trashSbCtx.fillStyle = fill;
+      trashSbCtx.fillRect(sx, slotY, slotW, slotH);
+      trashSbCtx.strokeStyle = stroke;
+      trashSbCtx.lineWidth = 2.5;
+      trashSbCtx.strokeRect(sx, slotY, slotW, slotH);
+      trashSbCtx.textAlign = 'center';
+      trashSbCtx.fillStyle = txtColor;
+      trashSbCtx.font = '800 18px "JetBrains Mono", monospace';
+      trashSbCtx.fillText(label, sx + slotW / 2, slotY + 38);
+    }
+
+    // 3 Telemetry Cards: RECICLADOS | EN BOCA | EN SALA
+    const cardY = 456;
+    const cardH = 224;
+    const cardGap = 24;
+    const cardW = Math.floor((w - 92 - cardGap * 2) / 3);
+    const cards = [
+      {
+        title: 'RECICLADOS',
+        value: `${recycledCount}`,
+        sub: goalMet ? '¡META CUMPLIDA!' : `OBJETIVO: ${targetGoal}`,
+        accent: goalMet ? '#fbbf24' : '#4ade80',
+      },
+      {
+        title: 'CARGA EN BOCA',
+        value: `${charges}`,
+        sub: charges > 0 ? 'LISTO PARA [F]' : 'COME BASURA [G]',
+        accent: charges > 0 ? '#38bdf8' : '#94a3b8',
+      },
+      {
+        title: 'EN SALA',
+        value: `${activeCount}/${MAX_TRASH_CUBES}`,
+        sub: activeCount + charges >= MAX_TRASH_CUBES ? 'CHUTE LLENO' : 'CHUTE ACTIVO [E]',
+        accent: '#facc15',
+      },
+    ];
+
+    cards.forEach((c, idx) => {
+      const cx = 46 + idx * (cardW + cardGap);
+      trashSbCtx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+      trashSbCtx.fillRect(cx, cardY, cardW, cardH);
+      trashSbCtx.strokeStyle = c.accent;
+      trashSbCtx.lineWidth = 3;
+      trashSbCtx.strokeRect(cx, cardY, cardW, cardH);
+
+      trashSbCtx.textAlign = 'center';
+      trashSbCtx.fillStyle = '#94a3b8';
+      trashSbCtx.font = '700 20px "JetBrains Mono", monospace';
+      trashSbCtx.fillText(c.title, cx + cardW / 2, cardY + 46);
+
+      trashSbCtx.fillStyle = c.accent;
+      trashSbCtx.font = '900 74px "JetBrains Mono", monospace';
+      trashSbCtx.fillText(c.value, cx + cardW / 2, cardY + 140);
+
+      trashSbCtx.fillStyle = '#cbd5e1';
+      trashSbCtx.font = '600 18px "JetBrains Mono", monospace';
+      trashSbCtx.fillText(c.sub, cx + cardW / 2, cardY + 194);
+    });
+
+    // Footer control bar
+    trashSbCtx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    trashSbCtx.fillRect(46, 704, w - 92, 92);
+    trashSbCtx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    trashSbCtx.lineWidth = 2;
+    trashSbCtx.strokeRect(46, 704, w - 92, 92);
+
+    trashSbCtx.textAlign = 'center';
+    trashSbCtx.fillStyle = '#e2e8f0';
+    trashSbCtx.font = '700 22px "JetBrains Mono", monospace';
+    trashSbCtx.fillText(
+      'CLIC / [G] COMER  ·  CLIC DER. / [F] ESCUPIR AL SCRAP HOLE  ·  [E] TRASH CHUTE',
+      w / 2,
+      758
+    );
+
+    trashSbCtx.restore();
+    trashSbTex.needsUpdate = true;
   };
 
   // Spawn the initial Variant 0 trash object right where the original "trash" marker sits
   const spawnInitialTrash = () => {
     roomRoot.updateMatrixWorld(true);
-    const initialWorldPos = initialTrashLocalPos.clone();
-    roomRoot.localToWorld(initialWorldPos);
-    createTrashVariantAtWorld(
-      initialWorldPos,
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0, 0, 0),
-      false,
-      0
-    );
+    _dropPosTmp.copy(initialTrashLocalPos);
+    roomRoot.localToWorld(_dropPosTmp);
+    _velTmp.set(0, 0, 0);
+    _angVelTmp.set(0, 0, 0);
+    activateTrashSlotAtWorld(_dropPosTmp, _velTmp, _angVelTmp, false, 0);
     nextVariantCursor = 1;
   };
   spawnInitialTrash();
+  drawTrashScoreboard(true);
 
-  const removeOrHideCubeAt = (index: number) => {
-    const c = trashCubes[index];
-    if (!c) return;
-    roomRoot.remove(c.mesh);
-    trashCubes.splice(index, 1);
-  };
-
-  // Trash chute can dispense up to 5 total trash objects in existence at any moment (each a distinct model!)
+  // Trash chute dispenses up to 5 total trash objects in existence at any moment (each a distinct pooled model)
   const spawnTrashCube = (): boolean => {
     if (getTotalTrashCount() >= MAX_TRASH_CUBES) return false;
 
-    const dropPos = trashSpawnerPos.clone();
-    // Eject cleanly out of the bottom lip of the chute and tumble outward into the room
-    dropPos.x += (Math.random() - 0.5) * 0.7 - 0.45;
-    dropPos.y = Math.min(trashSpawnerPos.y - 1.1, ceilingY - 1.35);
-    dropPos.z += (Math.random() - 0.5) * 0.9;
+    _dropPosTmp.copy(trashSpawnerPos);
+    _dropPosTmp.x += (Math.random() - 0.5) * 0.7 - 0.55;
+    _dropPosTmp.y = Math.min(trashSpawnerPos.y - 1.1, ceilingY - 1.35);
+    _dropPosTmp.z += (Math.random() - 0.5) * 0.9;
 
-    const outwardSpeedX = -(2.8 + Math.random() * 4.2);
-    const spreadSpeedZ = (Math.random() - 0.5) * 6.4;
+    // Eject cleanly into the central playable bay so trash never piles in tight corners
+    const outwardSpeedX = -(4.0 + Math.random() * 4.5);
+    const spreadSpeedZ = (Math.random() - 0.5) * 7.2 - 1.2;
 
-    createTrashVariantAtWorld(
-      dropPos,
-      new THREE.Vector3(outwardSpeedX, -2.6, spreadSpeedZ),
-      new THREE.Vector3((Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 4.5),
-      false
-    );
+    _velTmp.set(outwardSpeedX, -2.4, spreadSpeedZ);
+    _angVelTmp.set((Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 4.5, (Math.random() - 0.5) * 4.5);
+
+    const activated = activateTrashSlotAtWorld(_dropPosTmp, _velTmp, _angVelTmp, false);
+    if (!activated) return false;
+
     chuteDispenseFlash = 1.0;
     autoSpawnTimer = CHUTE_AUTO_SPAWN_INTERVAL;
+    drawTrashScoreboard();
     return true;
   };
 
-  const _cubeWorld = new THREE.Vector3();
-  const _sampleWorld = new THREE.Vector3();
-  const _mouthLocal = new THREE.Vector3();
+  const findNearestEdibleTrash = (
+    origin: THREE.Vector3,
+    forwardDir: THREE.Vector3,
+    range: number
+  ): DynamicTrashCube | null => {
+    let bestCube: DynamicTrashCube | null = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < trashCubes.length; i++) {
+      const c = trashCubes[i];
+      if (!c.active || c.eating || c.edibleCooldown > 0) continue;
+      _cubeWorld.set(
+        c.pos.x + roomOriginWorld.x,
+        c.pos.y + roomOriginWorld.y,
+        c.pos.z + roomOriginWorld.z
+      );
+      const dx = _cubeWorld.x - origin.x;
+      const dz = _cubeWorld.z - origin.z;
+      const dist = Math.hypot(dx, dz);
+      const dot = dist > 0.01 ? (dx * forwardDir.x + dz * forwardDir.z) / dist : 1;
+
+      if (dist <= range && (dot > -0.15 || dist < 3.8)) {
+        const score = dist - dot * 1.5;
+        if (score < bestScore) {
+          bestScore = score;
+          bestCube = c;
+        }
+      }
+    }
+    return bestCube;
+  };
 
   // Trash-Man eats the closest edible trash object in front/nearby -> stores its exact model variant (+1 scrap charge)
   const eatNearbyTrash = (
@@ -3362,32 +3811,17 @@ export function prepareTrashCollectionRoom(
     forwardDir: THREE.Vector3,
     range: number
   ): TrashEatResult => {
-    let bestCube: DynamicTrashCube | null = null;
-    let bestScore = Infinity;
-
-    for (const c of trashCubes) {
-      if (!c.mesh.visible || c.eating || c.edibleCooldown > 0) continue;
-      c.mesh.getWorldPosition(_cubeWorld);
-      const dx = _cubeWorld.x - origin.x;
-      const dz = _cubeWorld.z - origin.z;
-      const dist = Math.hypot(dx, dz);
-      const dot = dist > 0.01 ? (dx * forwardDir.x + dz * forwardDir.z) / dist : 1;
-
-      if (dist <= range && (dot > -0.1 || dist < 3.6)) {
-        const score = dist - dot * 1.4;
-        if (score < bestScore) {
-          bestScore = score;
-          bestCube = c;
-        }
-      }
-    }
+    roomRoot.getWorldPosition(roomOriginWorld);
+    const bestCube = findNearestEdibleTrash(origin, forwardDir, Math.max(range, EAT_REACH_RANGE));
 
     if (bestCube) {
       bestCube.eating = true;
       bestCube.eatProgress = 0;
       bestCube.isSpatProjectile = false;
       bestCube.vel.set(0, 0, 0);
+      bestCube.shadowMesh.visible = false;
       storedScrapVariants.push(bestCube.variantId);
+      drawTrashScoreboard();
       return {
         ate: true,
         variantLabel: bestCube.variantLabel,
@@ -3407,7 +3841,7 @@ export function prepareTrashCollectionRoom(
     };
   };
 
-  // Trash-Man spits the stored scrap model forward as a ballistic projectile
+  // Trash-Man spits the stored scrap model forward along the crosshair-assisted trajectory
   const spitScrapCube = (
     origin: THREE.Vector3,
     aimDir: THREE.Vector3
@@ -3421,35 +3855,34 @@ export function prepareTrashCollectionRoom(
     }
 
     const spatVariantId = storedScrapVariants.shift() ?? 0;
-    const dir = aimDir.clone();
-    if (dir.lengthSq() < 0.001) dir.set(0, 0, -1);
-    dir.normalize();
+    _mouthSpawnTmp.copy(origin);
+    _mouthSpawnTmp.y += 2.85;
 
-    const mouthSpawn = origin.clone();
-    mouthSpawn.y += 2.85;
-    mouthSpawn.addScaledVector(dir, 2.95);
+    computeAssistedSpitDir(_mouthSpawnTmp, aimDir, _dirTmp);
+    _mouthSpawnTmp.addScaledVector(_dirTmp, 2.95);
 
-    const launchSpeed = 30.0;
-    const vel = dir.clone().multiplyScalar(launchSpeed);
-    vel.y += 3.8; // Slight upward arc for satisfying aim into the scrap hole
+    _velTmp.copy(_dirTmp).multiplyScalar(SPIT_LAUNCH_SPEED);
+    _velTmp.y += SPIT_UPWARD_BOOST;
+    _angVelTmp.set((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9);
 
-    const spawned = createTrashVariantAtWorld(
-      mouthSpawn,
-      vel,
-      new THREE.Vector3((Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9, (Math.random() - 0.5) * 9),
+    const spawned = activateTrashSlotAtWorld(
+      _mouthSpawnTmp,
+      _velTmp,
+      _angVelTmp,
       true,
       spatVariantId
     );
+    drawTrashScoreboard();
 
     return {
-      spat: true,
-      variantLabel: spawned.variantLabel,
+      spat: Boolean(spawned),
+      variantLabel: spawned?.variantLabel,
       scrapCharges: storedScrapVariants.length,
       activeTrashCount: getActiveTrashCount(),
     };
   };
 
-  // Swept test against the exact "scrap hole" wall panel so high-speed spat cubes never tunnel past it
+  // Swept test against the "scrap hole" wall panel so high-speed spat cubes never tunnel past it
   const segmentTouchesScrapHoleWall = (a: THREE.Vector3, b: THREE.Vector3): boolean => {
     const steps = 6;
     for (let s = 0; s <= steps; s++) {
@@ -3470,12 +3903,20 @@ export function prepareTrashCollectionRoom(
       onWallBounce?: () => void;
       onChuteAutoSpawn?: () => void;
       trashManMouthWorldPos?: THREE.Vector3;
+      trashManWorldPos?: THREE.Vector3;
+      trashManForwardDir?: THREE.Vector3;
+      spitAimDir?: THREE.Vector3;
+      isPilotingTrashMan?: boolean;
     }
   ) => {
     roomRoot.getWorldPosition(roomOriginWorld);
 
     // Automatic trash chute dispensing whenever fewer than 5 total trash cubes exist
-    if (getTotalTrashCount() < MAX_TRASH_CUBES) {
+    const totalCount = getTotalTrashCount();
+    if (totalCount < MAX_TRASH_CUBES) {
+      if (getActiveTrashCount() === 0 && autoSpawnTimer > 0.55) {
+        autoSpawnTimer = 0.55;
+      }
       autoSpawnTimer -= delta;
       if (autoSpawnTimer <= 0) {
         if (spawnTrashCube()) {
@@ -3493,11 +3934,10 @@ export function prepareTrashCollectionRoom(
       chuteDispenseFlash = Math.max(0, chuteDispenseFlash - delta * 2.5);
     }
 
-    scrapHoleMat.emissiveIntensity =
-      0.75 + Math.sin(elapsedTime * 3.5) * 0.18 + scrapHoleFlash * 2.1;
-    holeLight.intensity = 16 + Math.sin(elapsedTime * 3.5) * 3 + scrapHoleFlash * 32;
-    hopperMat.emissiveIntensity = 0.08 + chuteDispenseFlash * 0.85;
-    chuteLight.intensity = 6 + chuteDispenseFlash * 26;
+    const pulseSin = Math.sin(elapsedTime * 3.5);
+    scrapHoleMat.emissiveIntensity = 0.85 + pulseSin * 0.18 + scrapHoleFlash * 2.1;
+    holeLight.intensity = 17 + pulseSin * 3 + scrapHoleFlash * 32;
+    hopperMat.emissiveIntensity = 0.12 + chuteDispenseFlash * 1.1;
 
     const localFloorY = floorY - roomOriginWorld.y;
     const localCeilingY = ceilingY - roomOriginWorld.y;
@@ -3506,9 +3946,9 @@ export function prepareTrashCollectionRoom(
     const localMinZ = wallBox.minZ + 1.0 - roomOriginWorld.z;
     const localMaxZ = wallBox.maxZ - 1.0 - roomOriginWorld.z;
 
-    for (let i = trashCubes.length - 1; i >= 0; i--) {
+    for (let i = 0; i < trashCubes.length; i++) {
       const c = trashCubes[i];
-      if (!c.mesh.visible) continue;
+      if (!c.active) continue;
 
       if (c.edibleCooldown > 0) {
         c.edibleCooldown = Math.max(0, c.edibleCooldown - delta);
@@ -3516,7 +3956,7 @@ export function prepareTrashCollectionRoom(
 
       // 1. Eating suction animation straight into Trash-Man's mouth
       if (c.eating) {
-        c.eatProgress = Math.min(1, c.eatProgress + delta * 5.2);
+        c.eatProgress = Math.min(1, c.eatProgress + delta * 5.6);
         if (callbacks?.trashManMouthWorldPos) {
           _mouthLocal.copy(callbacks.trashManMouthWorldPos);
           roomRoot.worldToLocal(_mouthLocal);
@@ -3533,7 +3973,7 @@ export function prepareTrashCollectionRoom(
         c.mesh.rotation.y += delta * 16;
 
         if (c.eatProgress >= 1) {
-          removeOrHideCubeAt(i);
+          deactivateSlot(c);
         }
         continue;
       }
@@ -3546,7 +3986,7 @@ export function prepareTrashCollectionRoom(
       );
 
       // 2. Gravity & ballistic motion
-      c.vel.y -= 18.5 * delta;
+      c.vel.y -= TRASH_GRAVITY * delta;
       c.pos.addScaledVector(c.vel, delta);
 
       _cubeWorld.set(
@@ -3555,16 +3995,17 @@ export function prepareTrashCollectionRoom(
         c.pos.z + roomOriginWorld.z
       );
 
-      // 3. Check if cube touches the "scrap hole" wall -> delete immediately!
+      // 3. Check if cube touches the "scrap hole" wall -> delete immediately (return to pool)
       if (segmentTouchesScrapHoleWall(c.prevWorldPos, _cubeWorld)) {
-        removeOrHideCubeAt(i);
+        deactivateSlot(c);
         recycledCount += 1;
         scrapHoleFlash = 1.0;
+        drawTrashScoreboard();
         callbacks?.onScrapHoleDelete?.();
         continue;
       }
 
-      // 4. Non-scrap-hole wall collisions: bounce off & become a normal edible trash cube again!
+      // 4. Non-scrap-hole wall collisions: bounce off & become a normal edible trash cube again
       let hitNonHoleWall = false;
       if (c.pos.x < localMinX) {
         c.pos.x = localMinX;
@@ -3595,7 +4036,6 @@ export function prepareTrashCollectionRoom(
       }
 
       if (hitNonHoleWall && c.isSpatProjectile) {
-        // Bounced off a wall that is NOT the scrap hole -> immediately edible again!
         c.isSpatProjectile = false;
         c.edibleCooldown = 0;
         c.angVel.set((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6);
@@ -3625,16 +4065,23 @@ export function prepareTrashCollectionRoom(
       c.mesh.rotation.x += c.angVel.x * delta;
       c.mesh.rotation.y += c.angVel.y * delta;
       c.mesh.rotation.z += c.angVel.z * delta;
+
+      // Sync lightweight grounded contact shadow directly beneath the item
+      const heightAboveFloor = Math.max(0, c.pos.y - minLocalY);
+      const shadowScale = Math.max(0.35, 1 - heightAboveFloor * 0.11);
+      c.shadowMesh.position.set(c.pos.x, localFloorY + 0.03, c.pos.z);
+      c.shadowMesh.scale.setScalar(shadowScale);
+      c.shadowMesh.visible = heightAboveFloor < 6.5;
     }
 
-    // 6. Pairwise cube-to-cube horizontal separation so multiple dispensed cubes never overlap inside each other
+    // 6. Pairwise horizontal separation so dispensed models never overlap
     const minSep = 2.15;
     for (let i = 0; i < trashCubes.length; i++) {
       const a = trashCubes[i];
-      if (!a.mesh.visible || a.eating) continue;
+      if (!a.active || a.eating) continue;
       for (let j = i + 1; j < trashCubes.length; j++) {
         const b = trashCubes[j];
-        if (!b.mesh.visible || b.eating) continue;
+        if (!b.active || b.eating) continue;
         if (Math.abs(a.pos.y - b.pos.y) > 1.85) continue;
 
         let dx = b.pos.x - a.pos.x;
@@ -3656,9 +4103,33 @@ export function prepareTrashCollectionRoom(
           b.pos.z = THREE.MathUtils.clamp(b.pos.z + nz * overlap, localMinZ, localMaxZ);
           a.mesh.position.copy(a.pos);
           b.mesh.position.copy(b.pos);
+          a.shadowMesh.position.set(a.pos.x, localFloorY + 0.03, a.pos.z);
+          b.shadowMesh.position.set(b.pos.x, localFloorY + 0.03, b.pos.z);
         }
       }
     }
+
+    // 7. Update diegetic 3D nearest-edible highlight ring
+    if (callbacks?.isPilotingTrashMan && callbacks.trashManWorldPos && callbacks.trashManForwardDir) {
+      const nearest = findNearestEdibleTrash(
+        callbacks.trashManWorldPos,
+        callbacks.trashManForwardDir,
+        EAT_REACH_RANGE
+      );
+      if (nearest) {
+        edibleRingMesh.visible = true;
+        edibleRingMesh.position.set(nearest.pos.x, localFloorY + 0.045, nearest.pos.z);
+        const ringPulse = 1 + Math.sin(elapsedTime * 5.2) * 0.06;
+        edibleRingMesh.scale.setScalar(ringPulse);
+        edibleRingMat.opacity = 0.58 + Math.sin(elapsedTime * 5.2) * 0.16;
+      } else {
+        edibleRingMesh.visible = false;
+      }
+    } else {
+      edibleRingMesh.visible = false;
+    }
+
+    drawTrashScoreboard();
   };
 
   const reset = () => {
@@ -3667,20 +4138,28 @@ export function prepareTrashCollectionRoom(
     nextVariantCursor = 0;
     scrapHoleFlash = 0;
     chuteDispenseFlash = 0;
-    autoSpawnTimer = 1.2;
-    for (let i = trashCubes.length - 1; i >= 0; i--) {
-      roomRoot.remove(trashCubes[i].mesh);
+    autoSpawnTimer = 0.9;
+    for (let i = 0; i < trashCubes.length; i++) {
+      deactivateSlot(trashCubes[i]);
     }
-    trashCubes.length = 0;
+    edibleRingMesh.visible = false;
     spawnInitialTrash();
+    drawTrashScoreboard(true);
   };
 
   const dispose = () => {
-    for (const c of trashCubes) {
-      roomRoot.remove(c.mesh);
+    for (let i = 0; i < trashCubes.length; i++) {
+      roomRoot.remove(trashCubes[i].mesh);
+      roomRoot.remove(trashCubes[i].shadowMesh);
     }
     trashCubes.length = 0;
     storedScrapVariants.length = 0;
+    roomRoot.remove(edibleRingMesh);
+    roomRoot.remove(bayMainLight);
+    roomRoot.remove(holeLight);
+    if (trashScoreboardScreen && trashScoreboardScreen.parent) {
+      trashScoreboardScreen.parent.remove(trashScoreboardScreen);
+    }
     ownedMaterials.forEach((m) => m.dispose());
     ownedTextures.forEach((t) => t.dispose());
     ownedGeometries.forEach((g) => g.dispose());
@@ -3689,6 +4168,7 @@ export function prepareTrashCollectionRoom(
   return {
     root: roomRoot,
     spawnPos,
+    scrapHoleCenter,
     floorY,
     bounds,
     spawnTrashCube,
@@ -3704,4 +4184,314 @@ export function prepareTrashCollectionRoom(
     getMaxTrashCount: () => MAX_TRASH_CUBES,
     dispose,
   };
+}
+
+export function createWaterBotScoreboardController(
+  roomRoot: THREE.Object3D
+): WaterBotScoreboardController {
+  const ownedMaterials: THREE.Material[] = [];
+  const ownedTextures: THREE.Texture[] = [];
+  const ownedGeometries: THREE.BufferGeometry[] = [];
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    name: 'ShootingScoreboardBodyMat',
+    color: new THREE.Color('#1e293b'),
+    roughness: 0.44,
+    metalness: 0.62,
+    envMapIntensity: 1.25,
+  });
+  ownedMaterials.push(bodyMat);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 424;
+  const ctx = canvas.getContext('2d')!;
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  ownedTextures.push(tex);
+
+  const screenMat = new THREE.MeshBasicMaterial({
+    name: 'ShootingScoreboardScreenMat',
+    map: tex,
+    color: new THREE.Color('#ffffff'),
+  });
+  ownedMaterials.push(screenMat);
+
+  let scoreboardObj: THREE.Object3D | null = null;
+  let screenMesh: THREE.Mesh | null = null;
+  let lastSig = '';
+
+  roomRoot.traverse((obj) => {
+    const lower = (obj.name || '').toLowerCase();
+    const compact = lower.replace(/[^a-z0-9]/g, '');
+    if (
+      compact === 'shootingscoreboard' ||
+      (lower.includes('shooting') && lower.includes('scoreboard')) ||
+      lower.includes('scoreboard')
+    ) {
+      scoreboardObj = obj;
+      if (obj instanceof THREE.Mesh) {
+        obj.material = bodyMat;
+      }
+    }
+  });
+
+  if (scoreboardObj) {
+    roomRoot.updateMatrixWorld(true);
+    const sbBox = new THREE.Box3().setFromObject(scoreboardObj);
+    if (!sbBox.isEmpty()) {
+      const sbCenter = new THREE.Vector3();
+      const sbSize = new THREE.Vector3();
+      sbBox.getCenter(sbCenter);
+      sbBox.getSize(sbSize);
+      const screenW = Math.max(4.5, sbSize.z * 0.91);
+      const screenH = Math.max(3.5, sbSize.y * 0.89);
+      const geo = new THREE.PlaneGeometry(screenW, screenH);
+      ownedGeometries.push(geo);
+      const plane = new THREE.Mesh(geo, screenMat);
+      plane.name = 'shooting_scoreboard_screen';
+      const localPos = new THREE.Vector3(sbBox.max.x + 0.04, sbCenter.y, sbCenter.z);
+      roomRoot.worldToLocal(localPos);
+      plane.position.copy(localPos);
+      plane.rotation.y = Math.PI / 2; // Face +X toward the water-bot-range bay & lab observation window
+      plane.userData.isHighlightHelper = true;
+      plane.matrixAutoUpdate = false;
+      plane.updateMatrix();
+      roomRoot.add(plane);
+      screenMesh = plane;
+    }
+  }
+
+  const update = (snap: WaterBotScoreboardSnapshot) => {
+    const targetSig = snap.targets
+      .map((t) => (t.knocked ? '1' : '0'))
+      .join(',');
+    const sig = `${snap.dummiesDown}|${snap.totalDummies}|${snap.totalKnockdowns}|${snap.attackMode}|${snap.certified ? 1 : 0}|${targetSig}`;
+    if (sig === lastSig) return;
+    lastSig = sig;
+
+    const w = 1024;
+    const h = 848;
+    const allDown = snap.totalDummies > 0 && snap.dummiesDown >= snap.totalDummies;
+    const accentMain = allDown || snap.certified ? '#fbbf24' : '#38bdf8';
+
+    ctx.save();
+    ctx.scale(canvas.width / w, canvas.height / h);
+
+    // Background & outer border
+    ctx.fillStyle = '#070d19';
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = accentMain;
+    ctx.lineWidth = 6;
+    ctx.strokeRect(24, 24, w - 48, h - 48);
+
+    // Header banner
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+    ctx.fillRect(46, 44, w - 92, 108);
+    ctx.strokeStyle = allDown || snap.certified ? 'rgba(251, 191, 36, 0.7)' : 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(46, 44, w - 92, 108);
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '800 38px "JetBrains Mono", monospace';
+    ctx.fillText('SHOOTING SCOREBOARD', 74, 95);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '600 20px "JetBrains Mono", monospace';
+    ctx.fillText('WATERING BOT · CAMPO DE TIRO', 74, 132);
+
+    // Status badge
+    const badgeX = 710;
+    const badgeY = 66;
+    const badgeW = 244;
+    const badgeH = 64;
+    const statusLabel = allDown
+      ? '¡COMPLETADO!'
+      : snap.certified
+        ? 'CERTIFICADO'
+        : snap.dummiesDown > 0 || snap.totalKnockdowns > 0
+          ? 'EN PRUEBA'
+          : 'LISTO';
+    const badgeBg = allDown || snap.certified
+      ? 'rgba(245, 158, 11, 0.22)'
+      : snap.dummiesDown > 0
+        ? 'rgba(34, 197, 94, 0.2)'
+        : 'rgba(56, 189, 248, 0.16)';
+    const badgeBorder = allDown || snap.certified
+      ? '#fbbf24'
+      : snap.dummiesDown > 0
+        ? '#4ade80'
+        : '#38bdf8';
+    ctx.fillStyle = badgeBg;
+    ctx.fillRect(badgeX, badgeY, badgeW, badgeH);
+    ctx.strokeStyle = badgeBorder;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(badgeX, badgeY, badgeW, badgeH);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = badgeBorder;
+    ctx.font = '800 23px "JetBrains Mono", monospace';
+    ctx.fillText(statusLabel, badgeX + badgeW / 2, badgeY + 41);
+
+    // Targets Panel
+    ctx.fillStyle = 'rgba(10, 19, 34, 0.92)';
+    ctx.fillRect(46, 172, w - 92, 260);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(46, 172, w - 92, 260);
+
+    const barX = 78;
+    const barW = w - 156;
+    const total = Math.max(1, snap.totalDummies);
+    const downRatio = Math.max(0, Math.min(1, snap.dummiesDown / total));
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText('BLANCOS ABATIDOS EN RONDA', barX, 218);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = allDown ? '#fbbf24' : '#38bdf8';
+    ctx.font = '900 30px "JetBrains Mono", monospace';
+    ctx.fillText(`${snap.dummiesDown} / ${snap.totalDummies} OBJETIVOS`, barX + barW, 220);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(barX, 238, barW, 34);
+    ctx.fillStyle = allDown ? '#f59e0b' : '#06b6d4';
+    ctx.fillRect(barX, 238, Math.round(barW * downRatio), 34);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX, 238, barW, 34);
+
+    // Individual Target Dummy cards
+    const displayTargets: WaterBotTargetStatus[] =
+      snap.targets.length > 0
+        ? snap.targets.slice(0, 3)
+        : [
+            { label: 'BLANCO 1', hpRatio: 1, knocked: false },
+            { label: 'BLANCO 2', hpRatio: 1, knocked: false },
+            { label: 'BLANCO 3', hpRatio: 1, knocked: false },
+          ];
+    const tGap = 20;
+    const tW = Math.floor((barW - tGap * (displayTargets.length - 1)) / displayTargets.length);
+    const tY = 294;
+    const tH = 114;
+
+    displayTargets.forEach((t, idx) => {
+      const tx = barX + idx * (tW + tGap);
+      ctx.fillStyle = t.knocked ? 'rgba(34, 197, 94, 0.16)' : 'rgba(15, 23, 42, 0.92)';
+      ctx.fillRect(tx, tY, tW, tH);
+      ctx.strokeStyle = t.knocked ? '#4ade80' : '#f87171';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(tx, tY, tW, tH);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 20px "JetBrains Mono", monospace';
+      ctx.fillText(t.label, tx + tW / 2, tY + 34);
+
+      ctx.fillStyle = t.knocked ? '#4ade80' : '#f87171';
+      ctx.font = '900 30px "JetBrains Mono", monospace';
+      ctx.fillText(t.knocked ? 'ABATIDO' : 'ACTIVO', tx + tW / 2, tY + 74);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 15px "JetBrains Mono", monospace';
+      ctx.fillText(
+        t.knocked ? 'RECUPERA EN 5s' : 'EN PIE',
+        tx + tW / 2,
+        tY + 101
+      );
+    });
+
+    // 3 Telemetry Cards
+    const cardY = 456;
+    const cardH = 224;
+    const cardGap = 24;
+    const cardW = Math.floor((w - 92 - cardGap * 2) / 3);
+    const cards = [
+      {
+        title: 'ABATIDOS',
+        value: `${snap.dummiesDown}/${snap.totalDummies}`,
+        sub: allDown ? '¡RONDA PERFECTA!' : 'DERRIBA LOS 3',
+        accent: allDown ? '#fbbf24' : '#38bdf8',
+      },
+      {
+        title: 'DERRIBOS TOTALES',
+        value: `${snap.totalKnockdowns}`,
+        sub: snap.totalKnockdowns >= 3 ? 'META SUPERADA' : 'SESIÓN ACTUAL',
+        accent: snap.totalKnockdowns >= 3 ? '#4ade80' : '#7dd3fc',
+      },
+      {
+        title: 'MODO DE DISPARO',
+        value: snap.attackMode === 'hose' ? 'CHORRO' : 'GLOBOS',
+        sub: 'PULSA [Q] PARA CAMBIAR',
+        accent: snap.attackMode === 'hose' ? '#22d3ee' : '#a78bfa',
+      },
+    ];
+
+    cards.forEach((c, idx) => {
+      const cx = 46 + idx * (cardW + cardGap);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
+      ctx.fillRect(cx, cardY, cardW, cardH);
+      ctx.strokeStyle = c.accent;
+      ctx.lineWidth = 3;
+      ctx.strokeRect(cx, cardY, cardW, cardH);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '700 20px "JetBrains Mono", monospace';
+      ctx.fillText(c.title, cx + cardW / 2, cardY + 46);
+
+      ctx.fillStyle = c.accent;
+      ctx.font = idx === 2 ? '900 50px "JetBrains Mono", monospace' : '900 70px "JetBrains Mono", monospace';
+      ctx.fillText(c.value, cx + cardW / 2, cardY + 138);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '600 18px "JetBrains Mono", monospace';
+      ctx.fillText(c.sub, cx + cardW / 2, cardY + 194);
+    });
+
+    // Footer instruction bar
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    ctx.fillRect(46, 704, w - 92, 92);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(46, 704, w - 92, 92);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 22px "JetBrains Mono", monospace';
+    ctx.fillText(
+      'CLIC / [G] DISPARAR AGUA  ·  [Q] CHORRO / GLOBOS  ·  [R] REINICIAR BLANCOS',
+      w / 2,
+      758
+    );
+
+    ctx.restore();
+    tex.needsUpdate = true;
+  };
+
+  // Initial render so screen is immediately crisp on mount
+  update({
+    targets: [
+      { label: 'BLANCO 1', hpRatio: 1, knocked: false },
+      { label: 'BLANCO 2', hpRatio: 1, knocked: false },
+      { label: 'BLANCO 3', hpRatio: 1, knocked: false },
+    ],
+    dummiesDown: 0,
+    totalDummies: 3,
+    totalKnockdowns: 0,
+    attackMode: 'hose',
+    certified: false,
+  });
+
+  const dispose = () => {
+    if (screenMesh && screenMesh.parent) {
+      screenMesh.parent.remove(screenMesh);
+    }
+    ownedMaterials.forEach((m) => m.dispose());
+    ownedTextures.forEach((t) => t.dispose());
+    ownedGeometries.forEach((g) => g.dispose());
+  };
+
+  return { update, dispose };
 }
