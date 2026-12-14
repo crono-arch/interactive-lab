@@ -1199,25 +1199,8 @@ export function applyDataSlateTexturesAndUVs(slateRoot: THREE.Object3D): DataSla
 
       rig.add(beacon);
 
-      const slateQuat = new THREE.Quaternion();
-      slateNode.getWorldQuaternion(slateQuat);
-      const screenFwd = new THREE.Vector3(0, 0, 1).applyQuaternion(slateQuat);
-      screenFwd.y = 0;
-      if (screenFwd.lengthSq() < 0.001) screenFwd.set(-0.75, 0, -0.66);
-      screenFwd.normalize();
-
-      const frontLight = new THREE.PointLight(0x6ee7b7, 7.0, 20, 1.35);
-      frontLight.position.set(
-        center.x + screenFwd.x * 3.0,
-        center.y + 0.8,
-        center.z + screenFwd.z * 3.0
-      );
-      rig.add(frontLight);
-
-      const topRimLight = new THREE.PointLight(0x38bdf8, 4.5, 16, 1.4);
-      topRimLight.position.set(center.x, slateBox.max.y + 1.4, center.z);
-      rig.add(topRimLight);
-
+      // Rely on the Data Slate's emissive screen + overhead diagnostics spotlight instead of
+      // adding 2 scene-wide PointLights evaluated on every PBR pixel
       slateRoot.add(rig);
     }
   }

@@ -77,6 +77,7 @@ export interface TrainingRoomController {
   arenaLightConfig: { pos: THREE.Vector3; distance: number } | null;
   clampPosition: (pos: THREE.Vector3, margin?: number) => void;
   mountGuardianSpireEnemy: (template: THREE.Group) => void;
+  hasGuardianSpireEnemy: () => boolean;
   applyStrike: (
     origin: THREE.Vector3,
     forwardDir: THREE.Vector3,
@@ -1303,6 +1304,7 @@ export function prepareTrainingRoom(
     // Rely on Guardian Spire's bright emissive core materials instead of an extra moving PointLight
     enemyCoreLight = null;
 
+    roomRoot.updateMatrixWorld(true);
     const localPos = new THREE.Vector3(targetSpawn.x, floorY, targetSpawn.z);
     roomRoot.worldToLocal(localPos);
     wrapper.position.copy(localPos);
@@ -2741,6 +2743,7 @@ export function prepareTrainingRoom(
     arenaLightConfig,
     clampPosition,
     mountGuardianSpireEnemy,
+    hasGuardianSpireEnemy: () => Boolean(enemyGroup),
     applyStrike,
     checkMinotaurCollisions,
     pressBrickFixButton,

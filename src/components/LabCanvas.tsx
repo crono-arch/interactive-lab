@@ -730,6 +730,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const ballBoostDashQueuedRef = useRef<boolean>(false);
   const ballJumpQueuedRef = useRef<boolean>(false);
   const ballHudSyncTimerRef = useRef<number>(0);
+  const fpsValueRef = useRef<HTMLSpanElement | null>(null);
+  const polyValueRef = useRef<HTMLSpanElement | null>(null);
   const roomBotPosRef = useRef<THREE.Vector3>(new THREE.Vector3(9.891, 4.406, -20.756));
   const roomBotYawRef = useRef<number>(Math.PI); // Facing -Z toward targets in testing room
   const roomBotPitchRef = useRef<number>(0);
@@ -1191,6 +1193,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const triggerRedoEnemyButton = useCallback(() => {
     const ctrl = trainingRoomCtrlRef.current;
     if (!ctrl || activeRoomIdRef.current !== 'training-room') return false;
+    if (!ctrl.hasGuardianSpireEnemy() && guardianSpireCacheRef.current) {
+      ctrl.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+      sound.playClick(1250);
+      sound.playEnergySurge();
+      notifyPilotState();
+      onObjectSelectedRef.current?.(
+        'Redo Button Activado: Guardian Spire',
+        'El Guardian Spire ha reaparecido en enemy spawn con toda su vida (500/500 HP).'
+      );
+      return true;
+    }
     const respawned = ctrl.pressRedoButton();
     if (respawned) {
       sound.playClick(1250);
@@ -2037,12 +2050,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       });
     });
 
-    // Subtle internal cyan accent light on rail-docked showcase unit (omitted on room unit to avoid light-count shader churn)
-    if (includeAccentLight) {
-      const botLight = new THREE.PointLight(0x38bdf8, 1.3, 10);
-      botLight.position.set(0, -0.35, 0);
-      instance.add(botLight);
-    }
+    // Rely on bright emissive eyes/halo + overhead diagnostics spotlight (avoids per-pixel PointLight bloat)
+    void includeAccentLight;
 
     // Measure centered clamp offset in the docked orientation (-Math.PI / 2 -> front +Z points -X toward the desk)
     instance.position.set(0, 0, 0);
@@ -2271,7 +2280,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     cloned.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         if (!obj.visible) return;
-        obj.castShadow = true;
+        // High-poly overhead showcase ball skips shadow rasterization for 60 FPS
+        obj.castShadow = false;
         obj.receiveShadow = true;
         if (obj.material) {
           obj.material = Array.isArray(obj.material)
@@ -2295,11 +2305,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       cloned.position.sub(localCenter);
     }
 
-    if (includeAccentLight) {
-      const accentLight = new THREE.PointLight(0x38bdf8, 1.35, 9);
-      accentLight.position.set(0, -0.25, 0);
-      wrapper.add(accentLight);
-    }
+    // Rely on emissive pinstripes + overhead diagnostics spotlight (keeps NUM_POINT_LIGHTS lean)
+    void includeAccentLight;
 
     // Measure clamp offset below pulli-2 bottom yoke in desk-facing orientation (-Math.PI / 2)
     wrapper.position.set(0, 0, 0);
@@ -2543,12 +2550,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     // Stand directly on lab-tube.3 interior floor pedestal (world Y = 0.72, tube3 origin Y = 3.886 -> offset = -3.166)
     minotaurTubeOffsetRef.current.set(0, 0.72 - 3.886, 0);
 
-    // Subtle interior bio-containment glow on lab-tube display unit (omitted on room unit to keep NUM_POINT_LIGHTS constant)
-    if (includeAccentLight) {
-      const bioLight = new THREE.PointLight(0xa3e635, 2.2, 8);
-      bioLight.position.set(-0.6, 2.4, 0);
-      wrapper.add(bioLight);
-    }
+    // Rely on tubeLight + bio-containment emissive glass (keeps NUM_POINT_LIGHTS lean)
+    void includeAccentLight;
 
     wrapper.rotation.set(0, -Math.PI / 2, 0);
     return wrapper;
@@ -2694,7 +2697,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
       spireClone.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.castShadow = true;
+          obj.castShadow = false;
           obj.receiveShadow = true;
           if (obj.material) {
             obj.material = Array.isArray(obj.material)
@@ -2714,10 +2717,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       }
 
       guardianSpireTubeOffsetRef.current.set(0, 0.38, 0);
-
-      const spireLight = new THREE.PointLight(0x38bdf8, 2.0, 8);
-      spireLight.position.set(-0.5, 0.4, 0);
-      wrapper.add(spireLight);
 
       wrapper.rotation.set(0, -Math.PI / 2, 0);
       return wrapper;
@@ -2861,7 +2860,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
       cloned.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
-          obj.castShadow = true;
+          // High-poly overhead showcase unit skips shadow rasterization for 60 FPS
+          obj.castShadow = false;
           obj.receiveShadow = true;
           if (obj.material) {
             obj.material = Array.isArray(obj.material)
@@ -2880,11 +2880,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         cloned.position.sub(localCenter);
       }
 
-      if (includeAccentLight) {
-        const accentLight = new THREE.PointLight(0xfacc15, 1.45, 8);
-        accentLight.position.set(-0.35, -0.25, 0);
-        wrapper.add(accentLight);
-      }
+      // Rely on overhead diagnostics spotlight (keeps NUM_POINT_LIGHTS lean)
+      void includeAccentLight;
 
       // Measure clamp offset below pulli-3 bottom yoke in desk-facing orientation (-Math.PI / 2)
       wrapper.position.set(0, 0, 0);
@@ -4181,6 +4178,21 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           })
           .catch(() => {});
       }
+      // Guarantee Guardian Spire boss is mounted inside training room2 whenever Minotaur is selected
+      if (trainingRoomCtrlRef.current && !trainingRoomCtrlRef.current.hasGuardianSpireEnemy()) {
+        if (guardianSpireCacheRef.current) {
+          trainingRoomCtrlRef.current.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+        } else {
+          loadGlbCached([`/models/guardian_spire.glb`, `/guardian_spire.glb`])
+            .then(({ gltf }) => {
+              guardianSpireCacheRef.current = gltf.scene;
+              if (trainingRoomCtrlRef.current && !trainingRoomCtrlRef.current.hasGuardianSpireEnemy()) {
+                trainingRoomCtrlRef.current.mountGuardianSpireEnemy(gltf.scene);
+              }
+            })
+            .catch(() => {});
+        }
+      }
     } else if (front.id === 'trash-man') {
       const spawnTrashManWhenReady = () => {
         if (selectedTargetIdRef.current !== 'trash-man') return;
@@ -4508,7 +4520,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       alpha: false,
     });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const maxDynamicDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    const minDynamicDpr = isSoftwareGl ? 1 : 0.95;
+    let currentDynamicDpr = maxDynamicDpr;
+    renderer.setPixelRatio(currentDynamicDpr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.2;
@@ -4544,74 +4559,59 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (onClearCameraPreset) onClearCameraPreset();
     });
 
-    // Balanced 3-Point Lighting Rig + Full-Facility Shadow Coverage
-    const hemiLight = new THREE.HemisphereLight(0xdff0ff, 0x07090e, 0.55);
+    // Lean 60 FPS Lighting Rig: 1 main 1024x1024 shadow caster + non-shadow architectural fills
+    const hemiLight = new THREE.HemisphereLight(0xdff0ff, 0x0b101b, 0.72);
     scene.add(hemiLight);
     hemiLightRef.current = hemiLight;
 
-    const dirKeyLight = new THREE.DirectionalLight(0xffffff, 1.85);
+    const dirKeyLight = new THREE.DirectionalLight(0xffffff, 1.9);
     dirKeyLight.position.set(24, 34, 28);
     dirKeyLight.target.position.set(12, 0, -4);
     dirKeyLight.castShadow = true;
-    const mainShadowRes = isSoftwareGl ? 1024 : 2048;
+    const mainShadowRes = isSoftwareGl ? 512 : 1024;
     dirKeyLight.shadow.mapSize.set(mainShadowRes, mainShadowRes);
-    dirKeyLight.shadow.camera.near = 2;
-    dirKeyLight.shadow.camera.far = 120;
-    dirKeyLight.shadow.camera.left = -48;
-    dirKeyLight.shadow.camera.right = 48;
-    dirKeyLight.shadow.camera.top = 68;
-    dirKeyLight.shadow.camera.bottom = -68;
-    dirKeyLight.shadow.bias = -0.0004;
-    dirKeyLight.shadow.normalBias = 0.03;
+    dirKeyLight.shadow.camera.near = 4;
+    dirKeyLight.shadow.camera.far = 98;
+    dirKeyLight.shadow.camera.left = -38;
+    dirKeyLight.shadow.camera.right = 44;
+    dirKeyLight.shadow.camera.top = 48;
+    dirKeyLight.shadow.camera.bottom = -52;
+    dirKeyLight.shadow.bias = -0.0005;
+    dirKeyLight.shadow.normalBias = 0.035;
     scene.add(dirKeyLight);
     scene.add(dirKeyLight.target);
     dirLightRef.current = dirKeyLight;
 
-    const fillLight = new THREE.DirectionalLight(0x06b6d4, 0.45);
+    const fillLight = new THREE.DirectionalLight(0x06b6d4, 0.52);
     fillLight.position.set(-18, 12, -18);
     scene.add(fillLight);
 
-    const corridorFill = new THREE.DirectionalLight(0x38bdf8, 0.45);
-    corridorFill.position.set(1, 10, 42);
-    scene.add(corridorFill);
-
-    // Interior Ceiling SpotLights per Facility Zone (keep <= 3 total shadow casters for smooth room frames)
+    // Interior Ceiling SpotLights per Facility Zone (non-shadow so only 1 shadow pass runs per frame)
     const createInteriorSpot = (
       pos: [number, number, number],
       targetPos: [number, number, number],
       color: number,
       intensity: number,
-      distance: number,
-      shadowSize: number,
-      castsShadow: boolean
+      distance: number
     ) => {
       const spot = new THREE.SpotLight(color, intensity, distance, Math.PI / 2.35, 0.55, 1.35);
       spot.position.set(pos[0], pos[1], pos[2]);
       spot.target.position.set(targetPos[0], targetPos[1], targetPos[2]);
-      spot.castShadow = castsShadow && !isSoftwareGl;
-      if (spot.castShadow) {
-        spot.shadow.mapSize.set(shadowSize, shadowSize);
-        spot.shadow.camera.near = 0.5;
-        spot.shadow.camera.far = distance;
-        spot.shadow.bias = -0.0006;
-        spot.shadow.normalBias = 0.025;
-      }
+      spot.castShadow = false;
       scene.add(spot);
       scene.add(spot.target);
       return spot;
     };
 
-    const spotResHigh = isSoftwareGl ? 512 : 1024;
-    const spotResMed = isSoftwareGl ? 512 : 768;
     overheadSpotsRef.current = [
-      // Arrival corridor & blast door (non-shadow fill to keep shadow pass budget lean)
-      createInteriorSpot([1.17, 8.2, 26.0], [1.17, 0.0, 16.0], 0xbae6fd, 38, 44, spotResMed, false),
-      // Central hall (pedestal & shard storage) — primary interior shadow caster
-      createInteriorSpot([10.5, 8.6, -1.0], [6.0, 0.0, -2.5], 0xe0f2fe, 46, 38, spotResHigh, true),
-      // Right diagnostics wing (desk, data slate & overhead rails) — secondary interior shadow caster
-      createInteriorSpot([26.5, 8.6, 1.5], [26.5, 0.5, 2.5], 0xf0f9ff, 50, 36, spotResHigh, true),
-      // Target testing bay (water-bot-range) — non-shadow so switching rooms never adds a shadow pass
-      createInteriorSpot([10.0, 9.4, -28.0], [10.0, 0.0, -34.0], 0xd9f99d, 44, 46, spotResMed, false),
+      // Arrival corridor & blast door
+      createInteriorSpot([1.17, 8.2, 26.0], [1.17, 0.0, 16.0], 0xbae6fd, 46, 46),
+      // Central hall (pedestal & shard storage)
+      createInteriorSpot([10.5, 8.6, -1.0], [6.0, 0.0, -2.5], 0xe0f2fe, 48, 38),
+      // Right diagnostics wing (desk, data slate & overhead rails)
+      createInteriorSpot([26.5, 8.6, 1.5], [26.5, 0.5, 2.5], 0xf0f9ff, 56, 38),
+      // Target testing bay (water-bot-range)
+      createInteriorSpot([10.0, 9.4, -28.0], [10.0, 0.0, -34.0], 0xd9f99d, 44, 46),
     ];
 
     // Accent Point Lights
@@ -5254,6 +5254,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
     const timer = new THREE.Timer();
     timer.connect(document);
+    let perfFrameCount = 0;
+    let perfLastSampleMs = performance.now();
+    let drsLowFpsStreak = 0;
+    let drsHighFpsStreak = 0;
 
     function tick() {
       if (isDisposed) return;
@@ -7473,6 +7477,60 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
       renderer.render(scene, camera);
 
+      // Zero-re-render live FPS & rendered polygon HUD update (~4 Hz)
+      perfFrameCount += 1;
+      const perfNow = performance.now();
+      const perfElapsedMs = perfNow - perfLastSampleMs;
+      if (perfElapsedMs >= 250) {
+        const fps = Math.round((perfFrameCount * 1000) / perfElapsedMs);
+        const renderedTris = renderer.info.render.triangles;
+        if (fpsValueRef.current) {
+          fpsValueRef.current.textContent = `${fps}`;
+          fpsValueRef.current.className =
+            fps >= 50
+              ? 'font-bold tabular-nums text-emerald-400'
+              : fps >= 30
+                ? 'font-bold tabular-nums text-amber-400'
+                : 'font-bold tabular-nums text-red-400';
+        }
+        if (polyValueRef.current) {
+          polyValueRef.current.textContent = renderedTris.toLocaleString('en-US');
+        }
+
+        // Smooth automatic Dynamic Resolution Scaling (DRS) targeting 60 FPS with hysteresis
+        if (!isSoftwareGl && maxDynamicDpr > minDynamicDpr) {
+          if (fps < 52) {
+            drsLowFpsStreak += 1;
+            drsHighFpsStreak = 0;
+            if (drsLowFpsStreak >= 6 && currentDynamicDpr > minDynamicDpr) {
+              currentDynamicDpr = Math.max(
+                minDynamicDpr,
+                Math.round((currentDynamicDpr - 0.12) * 100) / 100
+              );
+              renderer.setPixelRatio(currentDynamicDpr);
+              drsLowFpsStreak = 0;
+            }
+          } else if (fps >= 58) {
+            drsHighFpsStreak += 1;
+            drsLowFpsStreak = 0;
+            if (drsHighFpsStreak >= 12 && currentDynamicDpr < maxDynamicDpr) {
+              currentDynamicDpr = Math.min(
+                maxDynamicDpr,
+                Math.round((currentDynamicDpr + 0.1) * 100) / 100
+              );
+              renderer.setPixelRatio(currentDynamicDpr);
+              drsHighFpsStreak = 0;
+            }
+          } else {
+            drsLowFpsStreak = 0;
+            drsHighFpsStreak = 0;
+          }
+        }
+
+        perfFrameCount = 0;
+        perfLastSampleMs = perfNow;
+      }
+
       if (isSoftwareGl) {
         afterDraw(tick);
       } else {
@@ -8151,11 +8209,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               totalVertices += geom.attributes.position.count;
             }
           }
-          child.castShadow = true;
-          child.receiveShadow = true;
-
+          const walkableFloor = isWalkableFloorMesh(child);
           // Collect walkable floor meshes (including Cube.002 right-wing floor; exclude ceilings & elevated planes)
-          if (isWalkableFloorMesh(child)) {
+          if (walkableFloor) {
             floorMeshesRef.current.push(child);
           }
 
@@ -8167,9 +8223,34 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             lowerName.includes('window') ||
             lowerName.includes('glass');
 
-          if (isInsideLabTube || isTransparentGlassMesh) {
-            child.castShadow = false;
-          }
+          // Selective shadow casting: flat floors, ceilings, enclosing outer shells, cables, fans &
+          // small decals skip shadow rasterization (cutting >75% of shadow tris) while hero structures still cast shadows
+          const compactShadowName = lowerName.replace(/[.\s_-]+/g, '');
+          const skipShadowCast =
+            walkableFloor ||
+            isInsideLabTube ||
+            isTransparentGlassMesh ||
+            compactShadowName.includes('floor') ||
+            compactShadowName.includes('roof') ||
+            compactShadowName.includes('ceiling') ||
+            compactShadowName.startsWith('wall') ||
+            compactShadowName.startsWith('plane') ||
+            compactShadowName === 'cube002' ||
+            compactShadowName === 'cube003' ||
+            compactShadowName === 'cube008' ||
+            compactShadowName === 'cube009' ||
+            compactShadowName === 'cube011' ||
+            lowerName.includes('cable') ||
+            lowerName.includes('wire') ||
+            lowerName.includes('fan') ||
+            lowerName.includes('light') ||
+            lowerName.includes('neon') ||
+            lowerName.includes('button') ||
+            lowerName.includes('slate') ||
+            lowerName.includes('lava');
+
+          child.castShadow = !skipShadowCast;
+          child.receiveShadow = !isTransparentGlassMesh;
           if (child.material) {
             const isIntactLavaLampNode =
               lowerName.includes('lava lamp') ||
@@ -8886,9 +8967,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 const mountTraining = async () => {
                   const ctrl = prepareTrainingRoom(trainingScene, roomSpawnerWorldPos, root);
                   trainingScene.updateMatrixWorld(true);
-                  if (guardianSpireCacheRef.current) {
-                    ctrl.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
-                  }
                   if (activeRoomIdRef.current !== 'training-room') {
                     await warmDetachedObjectShaders(trainingScene);
                     if (isCancelled || loadedModelGroupRef.current !== root) {
@@ -8899,6 +8977,21 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                   trainingRoomCtrlRef.current = ctrl;
                   root.add(trainingScene);
                   trainingScene.updateMatrixWorld(true);
+                  // Mount Guardian Spire AFTER attaching to root & finishing shader pre-warm so
+                  // async load completion during warmDetachedObjectShaders can never be missed.
+                  if (guardianSpireCacheRef.current) {
+                    ctrl.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+                  } else {
+                    loadGlbCached([`/models/guardian_spire.glb`, `/guardian_spire.glb`])
+                      .then(({ gltf }) => {
+                        if (isCancelled || loadedModelGroupRef.current !== root) return;
+                        guardianSpireCacheRef.current = gltf.scene;
+                        if (trainingRoomCtrlRef.current === ctrl && !ctrl.hasGuardianSpireEnemy()) {
+                          ctrl.mountGuardianSpireEnemy(gltf.scene);
+                        }
+                      })
+                      .catch(() => {});
+                  }
                   roomRegistryRef.current.set('training-room', trainingScene);
                   trainingScene.visible = activeRoomIdRef.current === 'training-room';
                   if (roomUnitKindRef.current === 'minotaur' && roomBotGroupRef.current) {
@@ -9172,13 +9265,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           window.setTimeout(() => {
             if (isCancelled) return;
             if (guardianSpireCacheRef.current) {
-              trainingRoomCtrlRef.current?.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+              if (trainingRoomCtrlRef.current && !trainingRoomCtrlRef.current.hasGuardianSpireEnemy()) {
+                trainingRoomCtrlRef.current.mountGuardianSpireEnemy(guardianSpireCacheRef.current);
+              }
             } else {
               loadGlbCached([`/models/guardian_spire.glb`, `/guardian_spire.glb`])
                 .then(({ gltf }) => {
                   if (isCancelled) return;
                   guardianSpireCacheRef.current = gltf.scene;
-                  trainingRoomCtrlRef.current?.mountGuardianSpireEnemy(gltf.scene);
+                  if (trainingRoomCtrlRef.current && !trainingRoomCtrlRef.current.hasGuardianSpireEnemy()) {
+                    trainingRoomCtrlRef.current.mountGuardianSpireEnemy(gltf.scene);
+                  }
                 })
                 .catch(() => {});
             }
@@ -9539,6 +9636,23 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             }}
           />
         )}
+
+        {/* Live Frame Rate & Rendered Polygons HUD (Top-Right, direct DOM updates, zero React re-renders) */}
+        <div className="absolute top-14 right-3.5 px-2.5 py-1.5 rounded-xl bg-neutral-950/85 border border-white/10 shadow-lg flex items-center gap-2.5 text-[11px] font-mono-code">
+          <div className="flex items-center gap-1">
+            <span className="text-neutral-400 uppercase tracking-wider text-[10px]">FPS</span>
+            <span ref={fpsValueRef} className="font-bold tabular-nums text-emerald-400">
+              --
+            </span>
+          </div>
+          <span className="w-px h-3 bg-white/10" />
+          <div className="flex items-center gap-1">
+            <span className="text-neutral-400 uppercase tracking-wider text-[10px]">Polys</span>
+            <span ref={polyValueRef} className="font-bold tabular-nums text-cyan-300">
+              --
+            </span>
+          </div>
+        </div>
 
         {/* Essential Top-Center Gameplay HUD (solid/alpha surfaces, zero backdrop-blur WebGL stalls) */}
         <div className="absolute top-14 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5">

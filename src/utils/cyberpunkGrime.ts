@@ -8,40 +8,88 @@ export interface CyberpunkGrimeDecorHandle {
   disposables: Array<THREE.Material | THREE.Texture | THREE.BufferGeometry>;
 }
 
-// Shared GLSL procedural noise helpers for world-space triplanar grime (UV-independent, never stretches)
-const GLSL_GRIME_NOISE = `
-float grimeHash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
-}
-
-float grimeNoise2D(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = grimeHash21(i);
-  float b = grimeHash21(i + vec2(1.0, 0.0));
-  float c = grimeHash21(i + vec2(0.0, 1.0));
-  float d = grimeHash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-float grimeFbm(vec2 p) {
-  float v = 0.0;
-  float a = 0.5;
-  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 4; i++) {
-    v += a * grimeNoise2D(p);
-    p = rot * p * 2.07 + vec2(17.1, 31.7);
-    a *= 0.5;
-  }
-  return v;
-}
-`;
-
 let sharedFloorDetailTex: THREE.CanvasTexture | null = null;
 let sharedWallDetailTex: THREE.CanvasTexture | null = null;
+let sharedGrimeNoiseTex: THREE.DataTexture | null = null;
+
+/**
+ * Generates a seamless tileable 256x256 RGBA noise texture once on startup so
+ * lab floor/wall/machinery/glass shaders perform 1–2 hardware texture lookups
+ * instead of 7+ per-pixel 4-octave procedural FBM evaluations (~85–90% less ALU).
+ * Channels: R = macro FBM, G = mid FBM, B = fine grit/scratches, A = puddle/streak FBM.
+ */
+function getSharedGrimeNoiseTexture(): THREE.DataTexture {
+  if (sharedGrimeNoiseTex) return sharedGrimeNoiseTex;
+
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+
+  const hash2 = (ix: number, iy: number, period: number, seed: number): number => {
+    const wx = ((ix % period) + period) % period;
+    const wy = ((iy % period) + period) % period;
+    let h = Math.imul(wx, 374761393) ^ Math.imul(wy, 668265263) ^ Math.imul(seed, 1442695041);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+
+  const tileNoise = (u: number, v: number, period: number, seed: number): number => {
+    const x = u * period;
+    const y = v * period;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy, period, seed);
+    const b = hash2(ix + 1, iy, period, seed);
+    const c = hash2(ix, iy + 1, period, seed);
+    const d = hash2(ix + 1, iy + 1, period, seed);
+    const ab = a + (b - a) * sx;
+    const cd = c + (d - c) * sx;
+    return ab + (cd - ab) * sy;
+  };
+
+  const tileFbm = (u: number, v: number, basePeriod: number, octaves: number, seed: number): number => {
+    let val = 0;
+    let amp = 0.5;
+    let norm = 0;
+    let p = basePeriod;
+    for (let o = 0; o < octaves; o++) {
+      val += amp * tileNoise(u, v, p, seed + o * 31);
+      norm += amp;
+      amp *= 0.5;
+      p *= 2;
+    }
+    return val / norm;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const idx = (y * size + x) * 4;
+      const r = tileFbm(u, v, 8, 4, 11);
+      const g = tileFbm(u, v, 16, 3, 53);
+      const b = tileFbm(u, v, 32, 2, 97);
+      const a = tileFbm(u, v, 10, 4, 149);
+      data[idx] = Math.min(255, Math.max(0, Math.round(r * 255)));
+      data[idx + 1] = Math.min(255, Math.max(0, Math.round(g * 255)));
+      data[idx + 2] = Math.min(255, Math.max(0, Math.round(b * 255)));
+      data[idx + 3] = Math.min(255, Math.max(0, Math.round(a * 255)));
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  sharedGrimeNoiseTex = tex;
+  return tex;
+}
 
 /**
  * Generates a crisp 1024x1024 seamlessly tileable cyberpunk industrial steel-deck & concrete map
@@ -479,12 +527,14 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
     mat.envMapIntensity = 1.55;
   }
 
-  const cacheKey = `cyberpunk-grime-${role}-v3`;
+  const cacheKey = `cyberpunk-grime-${role}-v4`;
   mat.customProgramCacheKey = () => cacheKey;
   const floorDetailTex = role === 'floor' ? getWorldFloorDetailTexture() : null;
   const wallDetailTex = role === 'wall' ? getWorldWallCyberpunkTexture() : null;
+  const noiseTex = getSharedGrimeNoiseTexture();
 
   mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGrimeNoiseMap = { value: noiseTex };
     if (floorDetailTex) {
       shader.uniforms.uFloorDetailMap = { value: floorDetailTex };
     }
@@ -512,13 +562,17 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
           '#include <common>',
           `#include <common>
           uniform sampler2D uFloorDetailMap;
+          uniform sampler2D uGrimeNoiseMap;
           varying vec3 vGrimeWorldPos;
-          varying vec3 vGrimeWorldNormal;
-          ${GLSL_GRIME_NOISE}`
+          varying vec3 vGrimeWorldNormal;`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          float gFloorDetailR = 0.45;
+          float gFloorPuddle = 0.0;
+          float gFloorDust = 0.5;
+          float gFloorWearBreak = 0.5;
           {
             vec2 wp = vGrimeWorldPos.xz;
 
@@ -526,15 +580,20 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             vec3 detailA = texture2D(uFloorDetailMap, wp * 0.145).rgb;
             vec3 detailB = texture2D(uFloorDetailMap, wp * 0.068 + vec2(0.37, 0.61)).rgb;
             vec3 floorDetail = mix(detailA, detailB, 0.30);
+            gFloorDetailR = detailA.r;
 
-            // Multi-scale non-repeating soot, foot-traffic wear & damp grime
-            float macroGrime = grimeFbm(wp * 0.13 + vec2(3.1, -7.4));
-            float midDirt = grimeFbm(wp * 0.48 + vec2(-11.2, 4.8));
-            float fineGrit = grimeNoise2D(wp * 3.4);
-
-            // Glossy wet oil puddles reflecting cyberpunk neon lighting
-            float puddleNoise = grimeFbm(wp * 0.20 + vec2(19.4, 8.2));
+            // Pre-baked multi-scale RGBA noise (replaces 7 procedural 4-octave FBM loops per pixel)
+            vec4 nMacro = texture2D(uGrimeNoiseMap, wp * 0.022 + vec2(0.13, 0.71));
+            vec4 nFine = texture2D(uGrimeNoiseMap, wp * 0.064 + vec2(0.41, 0.19));
+            float macroGrime = nMacro.r;
+            float midDirt = nMacro.g;
+            float fineGrit = nFine.b;
+            float puddleNoise = nMacro.a;
             float puddleMask = smoothstep(0.49, 0.67, puddleNoise);
+
+            gFloorPuddle = puddleMask;
+            gFloorDust = nFine.g;
+            gFloorWearBreak = smoothstep(0.28, 0.72, nFine.a);
 
             // Wall-perimeter & corner grime buildup along main hall edges & doorway threshold
             float edgeDirt =
@@ -559,7 +618,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
               0.0,
               0.84
             );
-            float rustPatch = smoothstep(0.56, 0.78, grimeFbm(wp * 0.32 + vec2(-5.7, 22.1))) * 0.48;
+            float rustPatch = smoothstep(0.56, 0.78, nFine.r) * 0.48;
 
             vec3 col = mix(baseTone, sootCol, dirtFactor);
             col = mix(col, rustStain, rustPatch * (0.38 + edgeDirt * 0.55));
@@ -576,13 +635,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          {
-            vec2 rwp = vGrimeWorldPos.xz;
-            float rDetail = texture2D(uFloorDetailMap, rwp * 0.145).r;
-            float rPuddle = smoothstep(0.48, 0.66, grimeFbm(rwp * 0.20 + vec2(19.4, 8.2)));
-            float rDust = grimeFbm(rwp * 0.55 + vec2(-8.3, 14.1));
-            roughnessFactor = mix(clamp(0.56 + rDust * 0.28 + (0.45 - rDetail) * 0.24, 0.38, 0.94), 0.06, rPuddle);
-          }`
+          roughnessFactor = mix(clamp(0.56 + gFloorDust * 0.28 + (0.45 - gFloorDetailR) * 0.24, 0.38, 0.94), 0.06, gFloorPuddle);`
         )
         .replace(
           '#include <emissivemap_fragment>',
@@ -592,8 +645,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             vec2 gCell = abs(fract(vGrimeWorldPos.xz * 0.145) - 0.5);
             float seamPulse = smoothstep(0.488, 0.499, max(gCell.x, gCell.y));
             float nodeCorner = smoothstep(0.42, 0.50, min(gCell.x, gCell.y));
-            float wearBreak = smoothstep(0.28, 0.72, grimeFbm(vGrimeWorldPos.xz * 0.22 + vec2(2.3, 7.1)));
-            totalEmissiveRadiance += vec3(0.06, 0.32, 0.52) * (seamPulse * 0.09 + nodeCorner * 0.22) * wearBreak;
+            totalEmissiveRadiance += vec3(0.06, 0.32, 0.52) * (seamPulse * 0.09 + nodeCorner * 0.22) * gFloorWearBreak;
           }`
         );
     } else if (role === 'wall') {
@@ -602,13 +654,17 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
           '#include <common>',
           `#include <common>
           uniform sampler2D uWallDetailMap;
+          uniform sampler2D uGrimeNoiseMap;
           varying vec3 vGrimeWorldPos;
-          varying vec3 vGrimeWorldNormal;
-          ${GLSL_GRIME_NOISE}`
+          varying vec3 vGrimeWorldNormal;`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          float gWallPanelB = 0.4;
+          float gWallDamp = 0.0;
+          float gWallBaseNoise = 0.5;
+          float gWallGritFade = 0.8;
           {
             // Triplanar projection coordinates along dominant wall/ceiling face
             vec3 an = abs(vGrimeWorldNormal);
@@ -620,20 +676,27 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             // Sample high-res cyberpunk bulkhead armor texture in world space (zero stretching)
             vec2 sampleUV = isCeilingOrHorizontal ? wallUV * 0.16 : vec2(wallUV.x * 0.20, hY * 0.22);
             vec3 wallTex = texture2D(uWallDetailMap, sampleUV).rgb;
+            gWallPanelB = wallTex.b;
+
+            // Pre-baked RGBA noise lookups (replaces 5 procedural FBM loops per wall pixel)
+            vec4 nWall = texture2D(uGrimeNoiseMap, wallUV * 0.042 + vec2(0.27, 0.63));
+            vec4 nStreak = texture2D(uGrimeNoiseMap, vec2(wallUV.x * 0.19, hY * 0.028 + 0.35));
 
             // Baseboard splash-grime & lower scuffed armor band (Y: 0 .. 1.8m)
-            float floorBandNoise = grimeFbm(vec2(wallUV.x * 0.45, hY * 0.9));
+            float floorBandNoise = nWall.g;
             float lowerGrime = isCeilingOrHorizontal ? 0.0 : smoothstep(2.0, -0.1, hY + (floorBandNoise - 0.5) * 1.0);
 
             // Overhead water leaks & vertical rust-oil drip streaks descending from ceiling
-            float streakCol = grimeFbm(vec2(wallUV.x * 1.65, hY * 0.16 + 4.2));
-            float fineDrip = grimeNoise2D(vec2(wallUV.x * 5.2, hY * 0.22));
+            float streakCol = nStreak.a;
+            float fineDrip = nStreak.b;
             float topLeakMask = isCeilingOrHorizontal ? 0.0 : smoothstep(3.2, 8.9, hY + (streakCol - 0.45) * 4.0);
             float dripStreaks = smoothstep(0.48, 0.76, streakCol * 0.72 + fineDrip * 0.35) * topLeakMask;
 
-            // Broad patchy cyberpunk weathering & brushed grain
-            float wallNoise = grimeFbm(wallUV * 0.30 + vec2(9.2, -3.5));
-            float microGrain = grimeNoise2D(wallUV * 4.8);
+            float wallNoise = nWall.r;
+            float microGrain = nWall.b;
+            gWallBaseNoise = nWall.g;
+            gWallDamp = isCeilingOrHorizontal ? 0.0 : smoothstep(0.55, 0.76, streakCol) * smoothstep(2.5, 8.8, hY);
+            gWallGritFade = 0.62 + 0.38 * nWall.b;
 
             // Harmonized midnight-navy cyberpunk steel palette matching the observation window loading screen
             vec3 cyberWallBase = isCeilingOrHorizontal
@@ -664,18 +727,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          {
-            vec3 ran = abs(vGrimeWorldNormal);
-            bool rIsHoriz = ran.y > 0.72;
-            vec2 ruv = ran.x > ran.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy;
-            if (rIsHoriz) ruv = vGrimeWorldPos.xz;
-            vec2 rTexUV = rIsHoriz ? ruv * 0.16 : vec2(ruv.x * 0.20, vGrimeWorldPos.y * 0.22);
-            float rPanel = texture2D(uWallDetailMap, rTexUV).b;
-            float rStreak = grimeFbm(vec2(ruv.x * 1.65, vGrimeWorldPos.y * 0.16 + 4.2));
-            float rDamp = rIsHoriz ? 0.0 : smoothstep(0.55, 0.76, rStreak) * smoothstep(2.5, 8.8, vGrimeWorldPos.y);
-            float rBase = grimeFbm(ruv * 0.45);
-            roughnessFactor = mix(clamp(0.44 + rBase * 0.34 + (0.4 - rPanel) * 0.22, 0.34, 0.88), 0.18, rDamp);
-          }`
+          roughnessFactor = mix(clamp(0.44 + gWallBaseNoise * 0.34 + (0.4 - gWallPanelB) * 0.22, 0.34, 0.88), 0.18, gWallDamp);`
         )
         .replace(
           '#include <emissivemap_fragment>',
@@ -685,17 +737,16 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
             if (ean.y < 0.45) {
               float wallCoord = ean.x > ean.z ? vGrimeWorldPos.z : vGrimeWorldPos.x;
               float ey = vGrimeWorldPos.y;
-              float gritFade = 0.62 + 0.38 * grimeNoise2D(vec2(wallCoord * 0.85, ey * 1.5));
 
               // Electric cyan recessed dado conduit strip (Y = 1.42m) with modular panel breaks
               float cyanLine = 1.0 - smoothstep(0.016, 0.036, abs(ey - 1.42));
               float cyanSeg = smoothstep(0.04, 0.09, abs(fract(wallCoord * 0.20) - 0.5));
-              vec3 cyanGlow = vec3(0.14, 0.70, 0.98) * cyanLine * cyanSeg * gritFade * 0.78;
+              vec3 cyanGlow = vec3(0.14, 0.70, 0.98) * cyanLine * cyanSeg * gWallGritFade * 0.78;
 
               // Subtle industrial amber telemetry dashes along upper bulkhead beam (Y = 7.95m)
               float amberLine = 1.0 - smoothstep(0.022, 0.046, abs(ey - 7.95));
               float amberDash = step(0.68, fract(wallCoord * 0.25));
-              vec3 amberGlow = vec3(0.96, 0.58, 0.06) * amberLine * amberDash * gritFade * 0.65;
+              vec3 amberGlow = vec3(0.96, 0.58, 0.06) * amberLine * amberDash * gWallGritFade * 0.65;
 
               totalEmissiveRadiance += cyanGlow + amberGlow;
             }
@@ -706,19 +757,22 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
         .replace(
           '#include <common>',
           `#include <common>
+          uniform sampler2D uGrimeNoiseMap;
           varying vec3 vGrimeWorldPos;
-          varying vec3 vGrimeWorldNormal;
-          ${GLSL_GRIME_NOISE}`
+          varying vec3 vGrimeWorldNormal;`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          float gMachGrease = 0.45;
           {
             vec3 an = abs(vGrimeWorldNormal);
             vec2 muv = an.y > 0.65 ? vGrimeWorldPos.xz : (an.x > an.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy);
-            float grease = grimeFbm(muv * 0.95 + vec2(4.7, -9.1));
-            float scratches = grimeNoise2D(vec2(muv.x * 12.0, muv.y * 2.2));
-            float scratchLine = smoothstep(0.84, 0.96, scratches) * smoothstep(0.32, 0.75, grease);
+            vec4 nMach = texture2D(uGrimeNoiseMap, muv * 0.11 + vec2(0.19, 0.57));
+            float grease = nMach.r;
+            gMachGrease = grease;
+            float scratches = texture2D(uGrimeNoiseMap, vec2(muv.x * 0.42, muv.y * 0.08)).b;
+            float scratchLine = smoothstep(0.76, 0.92, scratches) * smoothstep(0.32, 0.75, grease);
             float lowGrease = smoothstep(1.35, 0.0, vGrimeWorldPos.y);
 
             // Cohesive gunmetal-slate cyberpunk chassis matching the lab armor & loading screen
@@ -736,12 +790,7 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
         .replace(
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
-          {
-            vec3 ran = abs(vGrimeWorldNormal);
-            vec2 ruv = ran.y > 0.65 ? vGrimeWorldPos.xz : (ran.x > ran.z ? vGrimeWorldPos.zy : vGrimeWorldPos.xy);
-            float rGrease = grimeFbm(ruv * 0.95 + vec2(4.7, -9.1));
-            roughnessFactor = clamp(0.28 + rGrease * 0.46, 0.20, 0.84);
-          }`
+          roughnessFactor = clamp(0.28 + gMachGrease * 0.46, 0.20, 0.84);`
         );
     } else if (role === 'glass') {
       // Subtle edge condensation/grime smudges around window borders while keeping center clear
@@ -749,15 +798,15 @@ export function applyCyberpunkGrimeToMaterial<T extends THREE.Material>(
         .replace(
           '#include <common>',
           `#include <common>
-          varying vec3 vGrimeWorldPos;
-          ${GLSL_GRIME_NOISE}`
+          uniform sampler2D uGrimeNoiseMap;
+          varying vec3 vGrimeWorldPos;`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
           {
             float edgeY = smoothstep(2.2, 0.1, vGrimeWorldPos.y) + smoothstep(7.2, 9.3, vGrimeWorldPos.y);
-            float streak = grimeFbm(vec2(vGrimeWorldPos.x * 1.4, vGrimeWorldPos.y * 0.35));
+            float streak = texture2D(uGrimeNoiseMap, vec2(vGrimeWorldPos.x * 0.15, vGrimeWorldPos.y * 0.045)).a;
             float smudge = clamp(edgeY * 0.65 + smoothstep(0.62, 0.86, streak) * 0.22, 0.0, 0.65);
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.36, 0.48), smudge * 0.45);
             diffuseColor.a = clamp(diffuseColor.a + smudge * 0.14, 0.08, 0.52);
