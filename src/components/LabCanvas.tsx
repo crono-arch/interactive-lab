@@ -209,7 +209,10 @@ export interface PilotState {
   raceSpeedKmh?: number;
   raceOnTrack?: boolean;
   raceBoosts?: number;
+  ballOnTeleporter?: boolean;
   minotaurEnemyDefeated?: boolean;
+  nearRedoButton?: boolean;
+  nearBrickFix?: boolean;
 }
 
 export interface RailController {
@@ -240,6 +243,14 @@ export interface RailController {
   resetTargetDummies: () => void;
   dispenseTrashChute: () => void;
   teleportBallBot: () => void;
+  setMobileMove: (x: number, y: number, sprint?: boolean) => void;
+  setMobileVertical: (v: number) => void;
+  applyMobileLook: (dx: number, dy: number) => void;
+  triggerMobileJump: () => void;
+  triggerMobilePrimaryDown: () => void;
+  triggerMobilePrimaryUp: () => void;
+  triggerMobileSecondary: () => void;
+  triggerMobileContextAction: () => void;
 }
 
 export interface RailItem {
@@ -288,6 +299,7 @@ interface LabCanvasProps {
   certificationState?: LabCertificationState;
   onUnitCalibrated?: (unitId: CertifiableUnitId) => void;
   onStartupLoadStateChange?: (state: StartupLoadState) => void;
+  mobileControlsEnabled?: boolean;
 }
 
 export const LabCanvas: React.FC<LabCanvasProps> = ({
@@ -322,12 +334,15 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   certificationState,
   onUnitCalibrated,
   onStartupLoadStateChange,
+  mobileControlsEnabled = false,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [, setLoading] = useState<boolean>(true);
   const loadingRef = useRef<boolean>(true);
   const onStartupLoadStateChangeRef = useRef(onStartupLoadStateChange);
   onStartupLoadStateChangeRef.current = onStartupLoadStateChange;
+  const mobileControlsEnabledRef = useRef<boolean>(mobileControlsEnabled);
+  mobileControlsEnabledRef.current = mobileControlsEnabled;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [, setSpawnerEntries] = useState<SpawnerEntry[]>([]);
@@ -405,6 +420,19 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const playerYawRef = useRef<number>(0); // Yaw 0 looks along -Z down the corridor toward the door
   const playerPitchRef = useRef<number>(0);
   const keysDownRef = useRef<{ [k: string]: boolean }>({});
+  const mobileInputRef = useRef<{
+    moveX: number;
+    moveY: number;
+    sprint: boolean;
+    vertical: number;
+    boostHeld: boolean;
+  }>({
+    moveX: 0,
+    moveY: 0,
+    sprint: false,
+    vertical: 0,
+    boostHeld: false,
+  });
   const isGroundedRef = useRef<boolean>(true);
   const viewModeRef = useRef<ViewMode>(viewMode);
   viewModeRef.current = viewMode;
@@ -918,14 +946,23 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     setRaceLapUi(raceLap);
     setRaceSpeedUi(raceSpeedKmh);
     setRaceOnTrackUi(raceOnTrack);
-    setBallOnTeleporterUi(
-      Boolean(
-        controlModeRef.current === 'bot' &&
-          unitKind === 'ball-bot' &&
-          !raceOnTrack &&
-          racingRoomCtrlRef.current?.isOnTeleporter(roomBotPosRef.current)
-      )
+    const ballOnTeleporter = Boolean(
+      controlModeRef.current === 'bot' &&
+        unitKind === 'ball-bot' &&
+        !raceOnTrack &&
+        racingRoomCtrlRef.current?.isOnTeleporter(roomBotPosRef.current)
     );
+    const nearRedoButton = Boolean(
+      controlModeRef.current === 'bot' &&
+        unitKind === 'minotaur' &&
+        trainingRoomCtrlRef.current?.isNearRedoButton(roomBotPosRef.current)
+    );
+    const nearBrickFix = Boolean(
+      controlModeRef.current === 'bot' &&
+        unitKind === 'minotaur' &&
+        trainingRoomCtrlRef.current?.isNearBrickFix(roomBotPosRef.current)
+    );
+    setBallOnTeleporterUi(ballOnTeleporter);
     setRaceBoostsUi(raceBoosts);
 
     onPilotStateChangeRef.current?.({
@@ -949,7 +986,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       raceSpeedKmh,
       raceOnTrack,
       raceBoosts,
+      ballOnTeleporter,
       minotaurEnemyDefeated,
+      nearRedoButton,
+      nearBrickFix,
     });
 
     if (waterRangeScoreboardCtrlRef.current) {
@@ -4340,6 +4380,242 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const stopCalibrationHoldRef = useRef(stopCalibrationHold);
   stopCalibrationHoldRef.current = stopCalibrationHold;
 
+  const setMobileMove = useCallback((x: number, y: number, sprint = false) => {
+    mobileInputRef.current.moveX = Math.max(-1, Math.min(1, x));
+    mobileInputRef.current.moveY = Math.max(-1, Math.min(1, y));
+    mobileInputRef.current.sprint = sprint;
+  }, []);
+
+  const setMobileVertical = useCallback((v: number) => {
+    mobileInputRef.current.vertical = Math.max(-1, Math.min(1, v));
+  }, []);
+
+  const applyMobileLook = useCallback((dx: number, dy: number) => {
+    if (loadingRef.current) return;
+    if (controlModeRef.current === 'bot') {
+      const sens = 0.0048;
+      roomBotYawRef.current -= dx * sens;
+      roomBotPitchRef.current = Math.max(
+        -Math.PI / 3.2,
+        Math.min(Math.PI / 3.2, roomBotPitchRef.current - dy * sens)
+      );
+      return;
+    }
+    if (viewModeRef.current === 'walk') {
+      const sens = 0.0044;
+      playerYawRef.current -= dx * sens;
+      playerPitchRef.current = Math.max(
+        -Math.PI / 2.2,
+        Math.min(Math.PI / 2.2, playerPitchRef.current - dy * sens)
+      );
+    }
+  }, []);
+
+  const triggerMobileJump = useCallback(() => {
+    if (loadingRef.current) return;
+    if (controlModeRef.current === 'bot') {
+      if (roomUnitKindRef.current === 'ball-bot') {
+        ballJumpQueuedRef.current = true;
+      }
+      return;
+    }
+    if (viewModeRef.current === 'walk' && isGroundedRef.current) {
+      playerVelocityRef.current.y = 5.5;
+      isGroundedRef.current = false;
+      sound.playClick(800);
+    }
+  }, []);
+
+  const triggerMobilePrimaryDown = useCallback(() => {
+    if (loadingRef.current) return;
+    if (controlModeRef.current === 'bot') {
+      const unitKind = roomUnitKindRef.current;
+      if (unitKind === 'minotaur') {
+        triggerMinotaurAction(botAttackModeRef.current === 'balloon');
+      } else if (unitKind === 'trash-man') {
+        triggerTrashManAction(botAttackModeRef.current === 'balloon');
+      } else if (unitKind === 'ball-bot') {
+        mobileInputRef.current.boostHeld = true;
+        ballBoostDashQueuedRef.current = true;
+        sound.playEnergySurge();
+      } else if (botAttackModeRef.current === 'hose') {
+        waterSprayActiveRef.current = true;
+        sound.playEnergySurge();
+        notifyPilotState();
+      } else {
+        launchWaterBalloon();
+      }
+      return;
+    }
+
+    // Lab Walk Mode: first raycast center crosshair so pointing at Left/Right arrows, Select, or Pedestal works accurately
+    if (cameraRef.current && loadedModelGroupRef.current) {
+      const centerRay = new THREE.Raycaster();
+      centerRay.setFromCamera(new THREE.Vector2(0, 0), cameraRef.current);
+      const rawHits = centerRay.intersectObjects(loadedModelGroupRef.current.children, true);
+      const visibleHits = rawHits.filter((hit) => isObjectEffectivelyVisible(hit.object));
+      if (visibleHits.length > 0) {
+        const hitObj = visibleHits[0].object;
+        const hitName = (hitObj.name || hitObj.parent?.name || '').toLowerCase();
+        let cur: THREE.Object3D | null = hitObj;
+        let isLeft = false;
+        let isRight = false;
+        let isSelect = false;
+        let isPedestal = false;
+        while (cur && cur !== loadedModelGroupRef.current) {
+          const n = (cur.name || '').toLowerCase();
+          if (cur.userData?.isLeftButton || n.includes('left-button') || n.includes('left_button')) {
+            isLeft = true;
+            break;
+          }
+          if (cur.userData?.isRightButton || n.includes('right-button') || n.includes('right_button')) {
+            isRight = true;
+            break;
+          }
+          if (cur.userData?.isSelectButton || n.includes('select-button') || n.includes('select_button')) {
+            isSelect = true;
+            break;
+          }
+          if (
+            cur.userData?.isControlPedestal ||
+            n.includes('control pedestal') ||
+            n.includes('control_pedestal') ||
+            n.includes('control-pedestal')
+          ) {
+            isPedestal = true;
+            break;
+          }
+          cur = cur.parent;
+        }
+
+        if (isLeft) {
+          startHold('left');
+          return;
+        }
+        if (isRight) {
+          startHold('right');
+          return;
+        }
+        if (isSelect) {
+          startCalibrationHoldRef.current('pointer');
+          return;
+        }
+        if (isPedestal) {
+          enterBotControlMode();
+          return;
+        }
+        if (/pulli[-_.]?1/.test(hitName)) {
+          callWateringBot('pulli-1');
+          return;
+        }
+        if (/pulli[-_.]?2/.test(hitName) || hitName === 'ball' || hitName.includes('ball_bot') || hitName.includes('ball bot')) {
+          callBallBot();
+          return;
+        }
+        if (/pulli[-_.]?3/.test(hitName) || hitName.includes('trash')) {
+          callTrashMan();
+          return;
+        }
+        if (/lab[-_]?tube[._]?0*3/.test(hitName) || hitName.includes('minotaur')) {
+          callMinotaur();
+          return;
+        }
+      }
+    }
+
+    // Fallback: Control Pedestal when near it, otherwise calibrate front model at desk
+    const dx = playerPosRef.current.x - pedestalWorldPosRef.current.x;
+    const dz = playerPosRef.current.z - pedestalWorldPosRef.current.z;
+    if (Math.hypot(dx, dz) < 5.5) {
+      enterBotControlMode();
+      return;
+    }
+    startCalibrationHoldRef.current('key');
+  }, [
+    triggerMinotaurAction,
+    triggerTrashManAction,
+    notifyPilotState,
+    launchWaterBalloon,
+    enterBotControlMode,
+    startHold,
+    callWateringBot,
+    callBallBot,
+    callTrashMan,
+    callMinotaur,
+  ]);
+
+  const triggerMobilePrimaryUp = useCallback(() => {
+    mobileInputRef.current.boostHeld = false;
+    if (waterSprayActiveRef.current) {
+      waterSprayActiveRef.current = false;
+      notifyPilotState();
+    }
+    stopHold();
+    stopCalibrationHoldRef.current();
+  }, [notifyPilotState, stopHold]);
+
+  const triggerMobileSecondary = useCallback(() => {
+    if (loadingRef.current) return;
+    if (controlModeRef.current === 'bot') {
+      const unitKind = roomUnitKindRef.current;
+      if (unitKind === 'minotaur') {
+        triggerMinotaurAction(true);
+      } else if (unitKind === 'trash-man') {
+        triggerTrashManAction(true);
+      } else if (unitKind === 'ball-bot') {
+        toggleBallBotTrackWarp();
+      } else {
+        launchWaterBalloon();
+      }
+      return;
+    }
+
+    // Lab Walk Mode: focus control panel / desk
+    focusControlPanel();
+  }, [
+    triggerMinotaurAction,
+    triggerTrashManAction,
+    toggleBallBotTrackWarp,
+    launchWaterBalloon,
+    focusControlPanel,
+  ]);
+
+  const triggerMobileContextAction = useCallback(() => {
+    if (loadingRef.current) return;
+    if (controlModeRef.current === 'bot') {
+      const unitKind = roomUnitKindRef.current;
+      if (unitKind === 'minotaur') {
+        if (trainingRoomCtrlRef.current?.isNearRedoButton(roomBotPosRef.current)) {
+          triggerRedoEnemyButton();
+        } else if (trainingRoomCtrlRef.current?.isNearBrickFix(roomBotPosRef.current)) {
+          triggerBrickFixButton();
+        } else {
+          resetTargetDummies();
+        }
+      } else if (unitKind === 'trash-man') {
+        dispenseTrashChute();
+      } else if (unitKind === 'ball-bot') {
+        toggleBallBotTrackWarp();
+      } else {
+        setBotAttackMode(botAttackModeRef.current === 'hose' ? 'balloon' : 'hose');
+      }
+      return;
+    }
+
+    // Lab Walk Mode: toggle Airlock Door
+    const nextDoor = !doorOpenRef.current;
+    doorOpenRef.current = nextDoor;
+    sound.playDoorServo(nextDoor);
+    onSetDoorOpenRef.current?.(nextDoor);
+  }, [
+    triggerRedoEnemyButton,
+    triggerBrickFixButton,
+    resetTargetDummies,
+    dispenseTrashChute,
+    toggleBallBotTrackWarp,
+    setBotAttackMode,
+  ]);
+
   // Expose controller methods to parent ref
   useEffect(() => {
     if (railControllerRef) {
@@ -4371,6 +4647,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         resetTargetDummies,
         dispenseTrashChute,
         teleportBallBot: toggleBallBotTrackWarp,
+        setMobileMove,
+        setMobileVertical,
+        applyMobileLook,
+        triggerMobileJump,
+        triggerMobilePrimaryDown,
+        triggerMobilePrimaryUp,
+        triggerMobileSecondary,
+        triggerMobileContextAction,
       };
     }
     return () => {
@@ -4405,6 +4689,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     resetTargetDummies,
     dispenseTrashChute,
     toggleBallBotTrackWarp,
+    setMobileMove,
+    setMobileVertical,
+    applyMobileLook,
+    triggerMobileJump,
+    triggerMobilePrimaryDown,
+    triggerMobilePrimaryUp,
+    triggerMobileSecondary,
+    triggerMobileContextAction,
   ]);
 
   // Respawn player at player-spawn helper
@@ -4673,8 +4965,164 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       }
     };
 
-    const handlePointerDown = (event: MouseEvent) => {
+    // Touch-drag camera look + tap-to-interact state (isolated from desktop mouse/pointerlock)
+    let touchLookPointerId: number | null = null;
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchLastX = 0;
+    let touchLastY = 0;
+    let touchStartTime = 0;
+    let touchMovedDist = 0;
+
+    const runWorldTapRaycast = (clientX: number, clientY: number) => {
       if (!renderer.domElement || loadingRef.current) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(mouse, camera);
+
+      if (controlModeRef.current === 'bot') {
+        const unitKind = roomUnitKindRef.current;
+        if (unitKind === 'minotaur' && trainingRoomCtrlRef.current) {
+          const redoMeshes = trainingRoomCtrlRef.current.getRedoButtonMeshes();
+          if (redoMeshes.length > 0) {
+            const redoHits = raycaster.intersectObjects(redoMeshes, false);
+            if (redoHits.length > 0 && redoHits[0].distance <= 16.0) {
+              triggerRedoEnemyButton();
+              return;
+            }
+          }
+          const fixMeshes = trainingRoomCtrlRef.current.getBrickFixMeshes();
+          if (fixMeshes.length > 0) {
+            const fixHits = raycaster.intersectObjects(fixMeshes, false);
+            if (fixHits.length > 0 && fixHits[0].distance <= 15.0) {
+              triggerBrickFixButton();
+              return;
+            }
+          }
+        } else if (unitKind === 'trash-man' && trashCollectionCtrlRef.current) {
+          const chuteMeshes = trashCollectionCtrlRef.current.getTrashChuteMeshes();
+          if (chuteMeshes.length > 0) {
+            const chuteHits = raycaster.intersectObjects(chuteMeshes, true);
+            if (chuteHits.length > 0 && chuteHits[0].distance <= 45.0) {
+              dispenseTrashChute();
+              return;
+            }
+          }
+        }
+        return;
+      }
+
+      if (loadedModelGroupRef.current) {
+        const rawIntersects = raycaster.intersectObjects(loadedModelGroupRef.current.children, true);
+        const intersects = rawIntersects.filter((hit) => isObjectEffectivelyVisible(hit.object));
+        if (intersects.length > 0) {
+          const hitObj = intersects[0].object;
+          const hitName = hitObj.name || hitObj.parent?.name || 'Modular Lab Component';
+          const lowerHit = hitName.toLowerCase();
+
+          const isPedestal =
+            Boolean(hitObj.userData?.isControlPedestal) ||
+            lowerHit.includes('control pedestal') ||
+            lowerHit.includes('control_pedestal') ||
+            lowerHit.includes('control-pedestal');
+          if (isPedestal) {
+            enterBotControlMode();
+            return;
+          }
+          if (
+            Boolean(hitObj.userData?.isBrickFixButton) ||
+            (lowerHit.startsWith('brick') && lowerHit.includes('fix'))
+          ) {
+            triggerBrickFixButton();
+            return;
+          }
+          if (
+            Boolean(hitObj.userData?.isTrashChute) ||
+            lowerHit.includes('trash chute') ||
+            lowerHit.includes('trash_chute')
+          ) {
+            dispenseTrashChute();
+            return;
+          }
+          let cur: THREE.Object3D | null = hitObj;
+          let isSelectButton = false;
+          let isLeftButton = false;
+          let isRightButton = false;
+          while (cur && cur !== loadedModelGroupRef.current) {
+            const n = (cur.name || '').toLowerCase();
+            if (cur.userData?.isLeftButton || n.includes('left-button') || n.includes('left_button')) {
+              isLeftButton = true;
+              break;
+            }
+            if (cur.userData?.isRightButton || n.includes('right-button') || n.includes('right_button')) {
+              isRightButton = true;
+              break;
+            }
+            if (cur.userData?.isSelectButton || n.includes('select-button') || n.includes('select_button')) {
+              isSelectButton = true;
+              break;
+            }
+            cur = cur.parent;
+          }
+
+          if (isLeftButton) {
+            triggerStep('left');
+            return;
+          }
+          if (isRightButton) {
+            triggerStep('right');
+            return;
+          }
+          if (isSelectButton) {
+            triggerDockCalibrateSelect();
+            return;
+          }
+          if (/pulli[-_.]?1/.test(lowerHit)) {
+            callWateringBot('pulli-1');
+          } else if (
+            /pulli[-_.]?2/.test(lowerHit) ||
+            lowerHit === 'ball' ||
+            lowerHit.includes('ball_bot') ||
+            lowerHit.includes('ball bot')
+          ) {
+            callBallBot();
+          } else if (/pulli[-_.]?3/.test(lowerHit) || lowerHit.includes('trash')) {
+            callTrashMan();
+          } else if (/lab[-_]?tube[._]?0*3/.test(lowerHit) || lowerHit.includes('minotaur')) {
+            callMinotaur();
+          }
+          if (
+            hitObj.userData?.isDoorTouchScreen ||
+            (lowerHit.includes('door') && !lowerHit.includes('frame') && !lowerHit.includes('wall'))
+          ) {
+            const nextDoor = !doorOpenRef.current;
+            doorOpenRef.current = nextDoor;
+            sound.playDoorServo(nextDoor);
+            onSetDoorOpenRef.current?.(nextDoor);
+          }
+        }
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!renderer.domElement || loadingRef.current) return;
+
+      // Touch input: use drag for smooth camera look and short tap for world interactions (never lock pointer or misfire attacks)
+      if (event.pointerType === 'touch') {
+        if (controlModeRef.current === 'bot' || viewModeRef.current === 'walk') {
+          if (touchLookPointerId === null) {
+            touchLookPointerId = event.pointerId;
+            touchStartX = event.clientX;
+            touchStartY = event.clientY;
+            touchLastX = event.clientX;
+            touchLastY = event.clientY;
+            touchStartTime = performance.now();
+            touchMovedDist = 0;
+          }
+        }
+        return;
+      }
 
       // In pilot mode: dispatch unit-specific primary/secondary actions
       if (controlModeRef.current === 'bot') {
@@ -4950,7 +5398,31 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     };
     renderer.domElement.addEventListener('contextmenu', handleContextMenu);
 
-    const handleWindowPointerUp = () => {
+    const handleWindowPointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'touch' || touchLookPointerId !== event.pointerId) return;
+      const dx = event.clientX - touchLastX;
+      const dy = event.clientY - touchLastY;
+      touchLastX = event.clientX;
+      touchLastY = event.clientY;
+      touchMovedDist += Math.hypot(dx, dy);
+      applyMobileLook(dx, dy);
+    };
+    window.addEventListener('pointermove', handleWindowPointerMove);
+
+    const handleWindowPointerUp = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') {
+        if (touchLookPointerId === event.pointerId) {
+          const wasShortTap =
+            touchMovedDist < 14 && performance.now() - touchStartTime < 300;
+          const tapX = touchStartX;
+          const tapY = touchStartY;
+          touchLookPointerId = null;
+          if (wasShortTap) {
+            runWorldTapRaycast(tapX, tapY);
+          }
+        }
+        return;
+      }
       if (waterSprayActiveRef.current) {
         waterSprayActiveRef.current = false;
         notifyPilotState();
@@ -4959,6 +5431,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       stopCalibrationHoldRef.current();
     };
     window.addEventListener('pointerup', handleWindowPointerUp);
+    window.addEventListener('pointercancel', handleWindowPointerUp);
 
     // Pointer Lock Handlers for First-Person Look
     const handlePointerLockChange = () => {
@@ -5253,18 +5726,23 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         _botRight.set(-Math.cos(yaw), 0, Math.sin(yaw)).normalize();
         _botMove.set(0, 0, 0);
 
-        if (keys['w'] || keys['arrowup']) _botMove.add(_botHorizForward);
-        if (keys['s'] || keys['arrowdown']) _botMove.sub(_botHorizForward);
-        if (keys['d']) _botMove.add(_botRight);
-        if (keys['a']) _botMove.sub(_botRight);
+        const mIn = mobileInputRef.current;
+        const kbFwd =
+          (keys['w'] || keys['arrowup'] ? 1 : 0) - (keys['s'] || keys['arrowdown'] ? 1 : 0);
+        const kbStrafe = (keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0);
+        const analogFwd = THREE.MathUtils.clamp(kbFwd + mIn.moveY, -1, 1);
+        const analogStrafe = THREE.MathUtils.clamp(kbStrafe + mIn.moveX, -1, 1);
+
+        if (Math.abs(analogFwd) > 0.001) _botMove.addScaledVector(_botHorizForward, analogFwd);
+        if (Math.abs(analogStrafe) > 0.001) _botMove.addScaledVector(_botRight, analogStrafe);
 
         if (unitKind === 'watering-bot') {
-          const forwardInput =
-            (keys['w'] || keys['arrowup'] ? 1 : 0) - (keys['s'] || keys['arrowdown'] ? 1 : 0);
-          const strafeInput = (keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0);
-          const verticalInput =
+          const forwardInput = analogFwd;
+          const strafeInput = analogStrafe;
+          const kbVertical =
             (keys[' '] || keys['space'] || keys['q'] ? 1 : 0) -
             (keys['shift'] || keys['shiftleft'] || keys['shiftright'] || keys['z'] ? 1 : 0);
+          const verticalInput = THREE.MathUtils.clamp(kbVertical + mIn.vertical, -1, 1);
 
           let dYaw = roomBotYawRef.current - wateringBotPrevYawRef.current;
           while (dYaw > Math.PI) dYaw -= Math.PI * 2;
@@ -5278,16 +5756,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
           const horizSpeed = 9.5 * delta;
           if (_botMove.lengthSq() > 0.001) {
-            _botMove.normalize().multiplyScalar(horizSpeed);
+            const moveMag = Math.min(1, _botMove.length());
+            _botMove.normalize().multiplyScalar(horizSpeed * moveMag);
             roomBotPosRef.current.add(_botMove);
           }
 
           const vertSpeed = 6.2 * delta;
-          if (verticalInput > 0) {
-            roomBotPosRef.current.y += vertSpeed;
-          }
-          if (verticalInput < 0) {
-            roomBotPosRef.current.y -= vertSpeed;
+          if (Math.abs(verticalInput) > 0.001) {
+            roomBotPosRef.current.y += vertSpeed * verticalInput;
           }
 
           // Clamp strictly within the L-shaped water-bot-range walls/floor/ceiling/window
@@ -5309,10 +5785,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           roomBotPosRef.current.y = THREE.MathUtils.clamp(roomBotPosRef.current.y, 1.4, 7.8);
           roomBotPosRef.current.z = THREE.MathUtils.clamp(roomBotPosRef.current.z, -54.9, -14.6);
         } else if (unitKind === 'ball-bot') {
-          const forwardInput =
-            (keys['w'] || keys['arrowup'] ? 1 : 0) - (keys['s'] || keys['arrowdown'] ? 1 : 0);
-          const strafeInput = (keys['d'] ? 1 : 0) - (keys['a'] ? 1 : 0);
-          const shiftHeld = Boolean(keys['shift'] || keys['shiftleft'] || keys['shiftright']);
+          const forwardInput = analogFwd;
+          const strafeInput = analogStrafe;
+          const shiftHeld = Boolean(
+            keys['shift'] || keys['shiftleft'] || keys['shiftright'] || mIn.boostHeld
+          );
           const boostDash = ballBoostDashQueuedRef.current || shiftHeld;
           const jumpNow = ballJumpQueuedRef.current;
           ballBoostDashQueuedRef.current = false;
@@ -5424,11 +5901,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           // Strictly grounded heavy locomotion for Minotaur (training room) & Trash-Man (trash collection) — never floats
           const prevBotX = roomBotPosRef.current.x;
           const prevBotZ = roomBotPosRef.current.z;
-          const isSprint = Boolean(keys['shift'] || keys['shiftleft'] || keys['shiftright']);
+          const isSprint = Boolean(
+            keys['shift'] || keys['shiftleft'] || keys['shiftright'] || mIn.sprint
+          );
           const baseSpeed = unitKind === 'minotaur' ? (isSprint ? 15.0 : 10.0) : (isSprint ? 12.5 : 8.8);
           const isWalking = _botMove.lengthSq() > 0.001;
           if (isWalking) {
-            _botMove.normalize().multiplyScalar(baseSpeed * delta);
+            const moveMag = Math.min(1, _botMove.length());
+            _botMove.normalize().multiplyScalar(baseSpeed * moveMag * delta);
             roomBotPosRef.current.add(_botMove);
           }
 
@@ -5804,7 +6284,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         controls.enabled = false;
 
         const keys = keysDownRef.current;
-        const isSprint = keys['shift'] || keys['shiftleft'] || keys['shiftright'];
+        const mIn = mobileInputRef.current;
+        const isSprint = Boolean(
+          keys['shift'] || keys['shiftleft'] || keys['shiftright'] || mIn.sprint
+        );
         const moveSpeed = (isSprint ? 16.0 : 9.5) * delta;
 
         _walkForward
@@ -5815,15 +6298,20 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           .normalize();
 
         _walkMove.set(0, 0, 0);
-        if (keys['w'] || keys['arrowup']) _walkMove.add(_walkForward);
-        if (keys['s'] || keys['arrowdown']) _walkMove.sub(_walkForward);
-        if (keys['d'] || keys['arrowright']) _walkMove.add(_walkRight);
-        if (keys['a'] || keys['arrowleft']) _walkMove.sub(_walkRight);
+        const kbFwd =
+          (keys['w'] || keys['arrowup'] ? 1 : 0) - (keys['s'] || keys['arrowdown'] ? 1 : 0);
+        const kbRight =
+          (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0);
+        const analogFwd = THREE.MathUtils.clamp(kbFwd + mIn.moveY, -1, 1);
+        const analogRight = THREE.MathUtils.clamp(kbRight + mIn.moveX, -1, 1);
+        if (Math.abs(analogFwd) > 0.001) _walkMove.addScaledVector(_walkForward, analogFwd);
+        if (Math.abs(analogRight) > 0.001) _walkMove.addScaledVector(_walkRight, analogRight);
 
         let desiredMoveX = 0;
         let desiredMoveZ = 0;
         if (_walkMove.lengthSq() > 0.001) {
-          _walkMove.normalize().multiplyScalar(moveSpeed);
+          const mag = Math.min(1, _walkMove.length());
+          _walkMove.normalize().multiplyScalar(moveSpeed * mag);
           desiredMoveX = _walkMove.x;
           desiredMoveZ = _walkMove.z;
         }
@@ -7567,7 +8055,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       window.removeEventListener('keyup', handleKeyUp);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
       renderer.domElement.removeEventListener('contextmenu', handleContextMenu);
+      window.removeEventListener('pointermove', handleWindowPointerMove);
       window.removeEventListener('pointerup', handleWindowPointerUp);
+      window.removeEventListener('pointercancel', handleWindowPointerUp);
       document.removeEventListener('pointerlockchange', handlePointerLockChange);
       document.removeEventListener('pointerlockerror', handlePointerLockError);
       timer.dispose();
@@ -9577,7 +10067,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       <div
         data-sgx-layer="1-webgl"
         ref={mountRef}
-        className="absolute inset-0 z-10 w-full h-full cursor-crosshair"
+        className="absolute inset-0 z-10 w-full h-full cursor-crosshair touch-none"
       />
 
       {/* SGX Layer 2: Non-Interactive Spatial FX & Diegetic Telemetry */}
@@ -9756,7 +10246,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
       {/* SGX Layer 3: Interactive HUD Controls & System Alerts */}
       <div data-sgx-layer="3-hud-controls" className="absolute inset-0 z-30 pointer-events-none">
-        {(viewMode === 'walk' || isBotControlMode) && (
+        {!mobileControlsEnabled && (viewMode === 'walk' || isBotControlMode) && (
           <div className="absolute bottom-3.5 left-3.5 pointer-events-auto flex flex-col items-start gap-2">
             {showControlsHint && (
               <div className="bg-neutral-950/92 border border-white/10 rounded-xl p-3 text-[11px] font-mono-code text-neutral-300 shadow-2xl w-[260px]">

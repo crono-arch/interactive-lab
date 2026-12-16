@@ -1,6 +1,6 @@
 import React from 'react';
 import { ModelItem } from '../data/models';
-import { Volume2, VolumeX, Maximize2, Cpu, Footprints, Eye, Navigation, Gamepad2, LogOut, RotateCcw } from 'lucide-react';
+import { Volume2, VolumeX, Maximize2, Cpu, Footprints, Eye, Navigation, Gamepad2, LogOut, RotateCcw, Smartphone } from 'lucide-react';
 import { sound } from '../utils/audio';
 import { ViewMode, PilotState } from './LabCanvas';
 
@@ -18,6 +18,8 @@ interface HeaderBarProps {
   onEnterBotControl?: () => void;
   onExitBotControl?: () => void;
   onResetDummies?: () => void;
+  mobileControlsEnabled?: boolean;
+  onToggleMobileControls?: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -31,6 +33,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onEnterBotControl,
   onExitBotControl,
   onResetDummies,
+  mobileControlsEnabled = false,
+  onToggleMobileControls,
 }) => {
   const toggleFullscreen = () => {
     sound.playClick(1000);
@@ -135,6 +139,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 <Navigation className="w-3.5 h-3.5" />
               </button>
             </>
+          )}
+          {onToggleMobileControls && (
+            <button
+              onClick={onToggleMobileControls}
+              title={mobileControlsEnabled ? 'Desactivar controles móviles' : 'Activar controles móviles'}
+              className={`px-2 py-1 rounded-lg transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code ${
+                mobileControlsEnabled
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+                  : 'hover:bg-white/10 text-neutral-300 hover:text-cyan-300'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Móvil</span>
+            </button>
           )}
           <button
             onClick={onToggleAudio}

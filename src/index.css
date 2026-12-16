@@ -5,6 +5,14 @@
   color-scheme: dark;
 }
 
+html,
+body,
+#root {
+  overscroll-behavior: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .font-mono-code {
   font-family: 'JetBrains Mono', monospace;
 }

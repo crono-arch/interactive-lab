@@ -175,86 +175,20 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     setActiveTab(tab);
   };
 
-  // Collapsed state: keep viewport completely unobstructed (slim pilot bar during bot control, or single toggle chip in lab)
+  // Collapsed state: keep viewport completely unobstructed with a single toggle chip
   if (collapsed) {
     return (
       <div className="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 max-w-[95vw]">
-        {pilotState?.controlMode === 'bot' ? (
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-neutral-950/75 backdrop-blur-md border border-white/10 shadow-xl">
-            {pilotState.activeUnitId === 'ball-bot' ? (
-              onTeleportBallBot && (
-                <button
-                  onClick={onTeleportBallBot}
-                  className="px-2.5 py-1 rounded-lg bg-sky-600/90 hover:bg-sky-500 text-white text-[11px] font-mono-code font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <CircleDot className="w-3.5 h-3.5" />
-                  <span>{pilotState.raceOnTrack ? 'Volver a Bahía [T]' : 'Ir al Circuito [T]'}</span>
-                </button>
-              )
-            ) : (
-              <>
-                <button
-                  onClick={() => onSetBotAttackMode?.('hose')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-code font-semibold cursor-pointer transition-colors ${
-                    pilotState.attackMode === 'hose'
-                      ? 'bg-cyan-600 text-white'
-                      : 'bg-white/5 hover:bg-white/10 text-neutral-300'
-                  }`}
-                >
-                  {pilotState.activeUnitId === 'minotaur'
-                    ? '[1] Puño'
-                    : pilotState.activeUnitId === 'trash-man'
-                      ? '[1] Comer'
-                      : '[1] Manguera'}
-                </button>
-                <button
-                  onClick={() => onSetBotAttackMode?.('balloon')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono-code font-semibold cursor-pointer transition-colors ${
-                    pilotState.attackMode === 'balloon'
-                      ? 'bg-sky-600 text-white'
-                      : 'bg-white/5 hover:bg-white/10 text-neutral-300'
-                  }`}
-                >
-                  {pilotState.activeUnitId === 'minotaur'
-                    ? '[2] Ímpetu'
-                    : pilotState.activeUnitId === 'trash-man'
-                      ? `[2] Escupir (${pilotState.scrapCharges ?? 0})`
-                      : '[2] Globo'}
-                </button>
-              </>
-            )}
-            {pilotState.activeUnitId === 'trash-man' && onDispenseTrashChute && (
-              <button
-                onClick={onDispenseTrashChute}
-                className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-sky-300 text-[11px] font-mono-code font-semibold cursor-pointer transition-colors"
-              >
-                Chute [E] ({pilotState.totalTrashCount ?? 1}/{pilotState.maxTrashCount ?? 5})
-              </button>
-            )}
-            <button
-              onClick={() => {
-                sound.playClick(800);
-                setCollapsed(false);
-              }}
-              title="Abrir panel completo [H]"
-              className="px-2 py-1 rounded-lg hover:bg-white/10 text-neutral-400 hover:text-cyan-300 text-[11px] font-mono-code flex items-center gap-1 cursor-pointer transition-colors"
-            >
-              <ChevronUp className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Panel [H]</span>
-            </button>
-          </div>
-        ) : (
-          <button
-            onClick={() => {
-              sound.playClick(800);
-              setCollapsed(false);
-            }}
-            className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-neutral-950/70 hover:bg-neutral-900/90 text-neutral-200 hover:text-cyan-300 border border-white/10 shadow-xl text-[11px] font-mono-code font-medium flex items-center gap-2 cursor-pointer backdrop-blur-md transition-colors"
-          >
-            <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Panel de Control [H]</span>
-          </button>
-        )}
+        <button
+          onClick={() => {
+            sound.playClick(800);
+            setCollapsed(false);
+          }}
+          className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-neutral-950/70 hover:bg-neutral-900/90 text-neutral-200 hover:text-cyan-300 border border-white/10 shadow-xl text-[11px] font-mono-code font-medium flex items-center gap-2 cursor-pointer backdrop-blur-md transition-colors"
+        >
+          <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Panel de Control [H]</span>
+        </button>
       </div>
     );
   }
@@ -807,7 +741,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                   <div className="flex flex-wrap items-center gap-1.5">
                     {pilotState.controlMode === 'bot' ? (
                       <>
-                        {pilotState.activeUnitId === 'ball-bot' ? (
+                        {pilotState.activeUnitId === 'ball-bot' &&
                           onTeleportBallBot && (
                             <button
                               onClick={onTeleportBallBot}
@@ -821,48 +755,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                                   : 'Teleporter Pista [T]'}
                               </span>
                             </button>
-                          )
-                        ) : (
-                          <>
-                            <button
-                              onClick={() => onSetBotAttackMode?.('hose')}
-                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                                pilotState.attackMode === 'hose'
-                                  ? 'bg-cyan-600 border-cyan-400 text-white shadow-sm'
-                                  : 'bg-neutral-900/80 hover:bg-neutral-800 border-neutral-700 text-neutral-300'
-                              }`}
-                              title="Modo primario [1]"
-                            >
-                              <Droplets className="w-3.5 h-3.5" />
-                              <span>
-                                {pilotState.activeUnitId === 'minotaur'
-                                  ? '1 · Tirar Puño'
-                                  : pilotState.activeUnitId === 'trash-man'
-                                    ? '1 · Comer Basura'
-                                    : '1 · Manguera Alta Presión'}
-                              </span>
-                            </button>
-
-                            <button
-                              onClick={() => onSetBotAttackMode?.('balloon')}
-                              className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                                pilotState.attackMode === 'balloon'
-                                  ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
-                                  : 'bg-neutral-900/80 hover:bg-neutral-800 border-neutral-700 text-neutral-300'
-                              }`}
-                              title="Modo secundario [2]"
-                            >
-                              <CircleDot className="w-3.5 h-3.5" />
-                              <span>
-                                {pilotState.activeUnitId === 'minotaur'
-                                  ? '2 · Avanzar con Ímpetu'
-                                  : pilotState.activeUnitId === 'trash-man'
-                                    ? `2 · Escupir Chatarra (${pilotState.scrapCharges ?? 0})`
-                                    : '2 · Globo de Agua'}
-                              </span>
-                            </button>
-                          </>
-                        )}
+                          )}
 
                         {pilotState.activeUnitId === 'trash-man' && onDispenseTrashChute && (
                           <button

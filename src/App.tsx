@@ -6,6 +6,7 @@ import { BottomDock } from './components/BottomDock';
 import { SpecsModal } from './components/SpecsModal';
 import { ObjectivesPanel, ExperimentProgress } from './components/ObjectivesPanel';
 import { StartupLoadingScreen, StartupLoadState } from './components/StartupLoadingScreen';
+import { MobileControls } from './components/MobileControls';
 import {
   CERTIFIABLE_UNIT_MAP,
   CertifiableUnitId,
@@ -17,6 +18,19 @@ import {
   saveCertificationState,
 } from './utils/certificationProgress';
 import { sound } from './utils/audio';
+
+function detectMobileDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  if (nav.userAgentData?.mobile === true) return true;
+  const ua = navigator.userAgent || '';
+  const isMobileUa =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (isMobileUa) return true;
+  if (Boolean(window.matchMedia?.('(pointer: coarse)').matches)) return true;
+  return navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) <= 900;
+}
 
 export const App: React.FC = () => {
   const [currentModel, setCurrentModel] = useState<ModelItem>(LAB_MODELS[0]);
@@ -105,7 +119,55 @@ export const App: React.FC = () => {
   pilotModeRef.current = pilotState.controlMode;
   const railControllerRef = useRef<RailController | null>(null);
 
-  const [objectivesOpen, setObjectivesOpen] = useState<boolean>(true);
+  const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectMobileDevice());
+  const manualMobileOverrideRef = useRef<boolean | null>(null);
+  const [objectivesOpen, setObjectivesOpen] = useState<boolean>(() => !detectMobileDevice());
+
+  const handleToggleMobileControls = useCallback(() => {
+    sound.playClick(1000);
+    setIsMobileDevice((prev) => {
+      const next = !prev;
+      manualMobileOverrideRef.current = next;
+      if (next) {
+        setObjectivesOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  // Automatically adapt controls when device type or touch input changes (unless manually overridden)
+  useEffect(() => {
+    const syncDevice = () => {
+      if (manualMobileOverrideRef.current !== null) return;
+      const detected = detectMobileDevice();
+      setIsMobileDevice((prev) => {
+        if (prev !== detected && detected) {
+          setObjectivesOpen(false);
+        }
+        return detected;
+      });
+    };
+
+    const coarseMq = window.matchMedia?.('(pointer: coarse)');
+    const handlePointerDown = (e: PointerEvent) => {
+      if (manualMobileOverrideRef.current !== null) return;
+      if (e.pointerType === 'touch') {
+        setIsMobileDevice((prev) => {
+          if (!prev) setObjectivesOpen(false);
+          return true;
+        });
+      }
+    };
+
+    coarseMq?.addEventListener?.('change', syncDevice);
+    window.addEventListener('resize', syncDevice);
+    window.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    return () => {
+      coarseMq?.removeEventListener?.('change', syncDevice);
+      window.removeEventListener('resize', syncDevice);
+      window.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, []);
   const [certificationState, setCertificationState] = useState<LabCertificationState>(() =>
     loadCertificationState()
   );
@@ -380,6 +442,8 @@ export const App: React.FC = () => {
         onEnterBotControl={() => railControllerRef.current?.enterBotControlMode()}
         onExitBotControl={() => railControllerRef.current?.exitBotControlMode()}
         onResetDummies={() => railControllerRef.current?.resetTargetDummies()}
+        mobileControlsEnabled={isMobileDevice}
+        onToggleMobileControls={handleToggleMobileControls}
       />
 
       {/* Main 3D WebGL Canvas */}
@@ -416,10 +480,11 @@ export const App: React.FC = () => {
           certificationState={certificationState}
           onUnitCalibrated={handleUnitCalibrated}
           onStartupLoadStateChange={setStartupLoadState}
+          mobileControlsEnabled={isMobileDevice}
         />
       </div>
 
-      {/* Objectives & Certification Tracker (Top Left, zero extra popups) */}
+      {/* Objectives & Certification Tracker (Adaptive for Desktop & Mobile Landscape) */}
       <ObjectivesPanel
         isOpen={objectivesOpen}
         onToggleOpen={() => setObjectivesOpen((v) => !v)}
@@ -428,6 +493,7 @@ export const App: React.FC = () => {
         pilotState={pilotState}
         certificationState={certificationState}
         onResetCertifications={handleResetCertifications}
+        isMobile={isMobileDevice}
       />
 
       {/* Sleek Ergonomic Bottom Dock (Collapsible, Zero Viewport Occlusion) */}
@@ -485,6 +551,21 @@ export const App: React.FC = () => {
         onResetDummies={() => railControllerRef.current?.resetTargetDummies()}
         onDispenseTrashChute={() => railControllerRef.current?.dispenseTrashChute()}
         onTeleportBallBot={() => railControllerRef.current?.teleportBallBot()}
+      />
+
+      {/* Mobile Landscape Dual-Thumb Touch Controls ("Forma Doblado") */}
+      <MobileControls
+        enabled={isMobileDevice && startupLoadState.ready}
+        viewMode={viewMode}
+        pilotState={pilotState}
+        onMove={(x, y, sprint) => railControllerRef.current?.setMobileMove(x, y, sprint)}
+        onVertical={(v) => railControllerRef.current?.setMobileVertical(v)}
+        onJump={() => railControllerRef.current?.triggerMobileJump()}
+        onPrimaryDown={() => railControllerRef.current?.triggerMobilePrimaryDown()}
+        onPrimaryUp={() => railControllerRef.current?.triggerMobilePrimaryUp()}
+        onSecondary={() => railControllerRef.current?.triggerMobileSecondary()}
+        onContextAction={() => railControllerRef.current?.triggerMobileContextAction()}
+        onEnterBotControl={() => railControllerRef.current?.enterBotControlMode()}
       />
 
       {/* Technical Specifications Modal */}
