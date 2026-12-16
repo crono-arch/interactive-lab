@@ -48,7 +48,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   return (
     <header className="absolute top-0 left-0 right-0 z-30 pointer-events-none px-3.5 py-2.5 flex items-center justify-between gap-2">
       {/* Compact Brand Pill */}
-      <div className="flex items-center gap-2 pointer-events-auto bg-neutral-950/70 backdrop-blur-md border border-white/10 rounded-xl px-2.5 py-1.5 shadow-lg">
+      <div className="flex items-center gap-2 pointer-events-auto bg-neutral-950/85 border border-white/10 rounded-xl px-2.5 py-1.5 shadow-lg">
         <div className="h-6 w-6 rounded-md bg-cyan-500/15 border border-cyan-400/30 flex items-center justify-center text-cyan-400">
           <Cpu className="w-3.5 h-3.5" />
         </div>
@@ -69,7 +69,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {pilotState?.controlMode === 'bot' ? (
           <>
             {pilotState.activeUnitId !== 'minotaur' && (
-              <div className="hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-neutral-950/75 backdrop-blur-md border border-white/10 text-[11px] font-mono-code text-cyan-300">
+              <div className="hidden md:flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-neutral-950/85 border border-white/10 text-[11px] font-mono-code text-cyan-300">
                 <span>
                   {pilotState.primaryCounterLabel ?? 'Abatidos'}:{' '}
                   {pilotState.activeUnitId === 'trash-man' || pilotState.activeUnitId === 'ball-bot'
@@ -82,7 +82,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               <button
                 onClick={onResetDummies}
                 title="Reiniciar sala [R]"
-                className="p-2 rounded-xl bg-neutral-950/75 hover:bg-neutral-900 backdrop-blur-md border border-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer"
+                className="p-2 rounded-xl bg-neutral-950/85 hover:bg-neutral-900 border border-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -111,7 +111,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         )}
 
         {/* Compact Utility Cluster */}
-        <div className="flex items-center gap-1 bg-neutral-950/70 backdrop-blur-md border border-white/10 rounded-xl p-1 shadow-lg">
+        <div className="flex items-center gap-1 bg-neutral-950/85 border border-white/10 rounded-xl p-1 shadow-lg">
           {pilotState?.controlMode !== 'bot' && (
             <>
               <button

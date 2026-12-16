@@ -19,6 +19,7 @@ export interface RacingStepResult {
   boostTimer: number;
   isGrounded: boolean;
   surfaceNormal: THREE.Vector3;
+  roadYaw: number | null;
 }
 
 export interface RacingRoomController {
@@ -857,6 +858,73 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     }
   }
 
+  // Query local road forward heading (yaw) from nearby guardrail tangents with curve look-ahead
+  const sampleRoadForwardYaw = (
+    qx: number,
+    qz: number,
+    qy: number,
+    refYaw: number
+  ): number | null => {
+    const refFwdX = Math.sin(refYaw);
+    const refFwdZ = Math.cos(refYaw);
+    let sumX = 0;
+    let sumZ = 0;
+    let sumW = 0;
+
+    // Blend current road tangent (45%) with look-ahead tangent 5.5m down the road (55%) to anticipate curves
+    for (let pass = 0; pass < 2; pass++) {
+      const lookDist = pass === 0 ? 0 : 5.5;
+      const passWeight = pass === 0 ? 0.45 : 0.55;
+      const sx = qx + refFwdX * lookDist;
+      const sz = qz + refFwdZ * lookDist;
+      const baseCX = Math.floor(sx / CELL_SIZE);
+      const baseCZ = Math.floor(sz / CELL_SIZE);
+
+      for (let ox = -1; ox <= 1; ox++) {
+        for (let oz = -1; oz <= 1; oz++) {
+          const segs = guardrailGrid.get(cellKey(baseCX + ox, baseCZ + oz));
+          if (!segs) continue;
+          for (let i = 0; i < segs.length; i++) {
+            const seg = segs[i];
+            if (seg.maxY < qy - 3.5 || seg.minY > qy + 3.5) continue;
+
+            const abx = seg.bx - seg.ax;
+            const abz = seg.bz - seg.az;
+            const lenSq = abx * abx + abz * abz;
+            if (lenSq < 0.0625) continue; // skip tiny <0.25m slivers
+
+            let t = ((sx - seg.ax) * abx + (sz - seg.az) * abz) / lenSq;
+            if (t < 0) t = 0;
+            else if (t > 1) t = 1;
+            const dx = sx - (seg.ax + abx * t);
+            const dz = sz - (seg.az + abz * t);
+            const distSq = dx * dx + dz * dz;
+            if (distSq > 196) continue; // > 14m away
+
+            const segLen = Math.sqrt(lenSq);
+            let tx = abx / segLen;
+            let tz = abz / segLen;
+            let dot = tx * refFwdX + tz * refFwdZ;
+            if (Math.abs(dot) < 0.15) continue; // ignore transverse end-caps
+            if (dot < 0) {
+              tx = -tx;
+              tz = -tz;
+              dot = -dot;
+            }
+
+            const w = passWeight * (segLen / (1.8 + Math.sqrt(distSq))) * (0.35 + 0.65 * dot);
+            sumX += tx * w;
+            sumZ += tz * w;
+            sumW += w;
+          }
+        }
+      }
+    }
+
+    if (sumW < 0.05 || sumX * sumX + sumZ * sumZ < 1e-6) return null;
+    return Math.atan2(sumX, sumZ);
+  };
+
   // Query exact road surface height & normal at (qx, qz) closest to currentY
   const _surfaceOutNormal = new THREE.Vector3(0, 1, 0);
   const sampleTrackSurface = (
@@ -1289,6 +1357,7 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
     }
 
     onTeleporterNow = !onTrack && isOnTeleporter(pos);
+    const roadYaw = onTrack ? sampleRoadForwardYaw(pos.x, pos.z, pos.y, yaw) : null;
 
     return {
       onTrack,
@@ -1301,6 +1370,7 @@ export function prepareRacingRoom(roomRoot: THREE.Object3D): RacingRoomControlle
       boostTimer,
       isGrounded,
       surfaceNormal: _retNormal,
+      roadYaw,
     };
   };
 

@@ -357,12 +357,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       };
     }
     if (unitId === 'trash-man') {
-      return {
-        label: `Chute ${pilotState.totalTrashCount ?? 0}/5`,
-        onTrigger: onContextAction,
-        accent: 'bg-sky-600/80 border-sky-300/80 text-white',
-        icon: <CircleDot className="w-4 h-4" />,
-      };
+      return null;
     }
     if (unitId === 'ball-bot') {
       return {
@@ -386,7 +381,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     <>
       {/* Portrait Orientation Prompt — Mobile Controls are crafted for Landscape ("Forma Doblado") */}
       {isPortrait && !portraitDismissed && (
-        <div className="fixed inset-0 z-50 bg-neutral-950/92 backdrop-blur-md flex items-center justify-center p-6 pointer-events-auto">
+        <div className="fixed inset-0 z-50 bg-neutral-950/95 flex items-center justify-center p-6 pointer-events-auto">
           <div className="w-full max-w-xs bg-neutral-900/95 border border-white/15 rounded-2xl p-5 text-center shadow-2xl">
             <div className="mx-auto mb-3.5 w-14 h-14 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center text-cyan-300">
               <div className="relative flex items-center justify-center">
@@ -455,7 +450,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               onPointerUp={handleStickPointerUp}
               onPointerCancel={handleStickPointerUp}
               aria-label="Joystick de movimiento"
-              className="relative w-[116px] h-[116px] rounded-full bg-neutral-950/55 backdrop-blur-sm flex items-center justify-center touch-none shadow-2xl"
+              className="relative w-[116px] h-[116px] rounded-full bg-neutral-950/70 flex items-center justify-center touch-none shadow-2xl"
             >
               <div
                 ref={stickRingRef}

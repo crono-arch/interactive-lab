@@ -763,6 +763,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const roomBotPosRef = useRef<THREE.Vector3>(new THREE.Vector3(9.891, 4.406, -20.756));
   const roomBotYawRef = useRef<number>(Math.PI); // Facing -Z toward targets in testing room
   const roomBotPitchRef = useRef<number>(0);
+  const lastManualBotLookMsRef = useRef<number>(0);
   const botCamLookAtRef = useRef<THREE.Vector3>(new THREE.Vector3(9.891, 4.406, -32.0));
 
   const controlModeRef = useRef<ControlMode>('lab');
@@ -4399,6 +4400,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         -Math.PI / 3.2,
         Math.min(Math.PI / 3.2, roomBotPitchRef.current - dy * sens)
       );
+      if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+        lastManualBotLookMsRef.current = performance.now();
+      }
       return;
     }
     if (viewModeRef.current === 'walk') {
@@ -4780,10 +4784,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       powerPreference: 'high-performance',
       alpha: false,
     });
+    let lastCanvasWidth = width;
+    let lastCanvasHeight = height;
     renderer.setSize(width, height);
     const maxDynamicDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     const minDynamicDpr = isSoftwareGl ? 1 : 0.95;
     let currentDynamicDpr = maxDynamicDpr;
+    let pendingDynamicDpr: number | null = null;
     renderer.setPixelRatio(currentDynamicDpr);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -5473,6 +5480,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             -Math.PI / 3.2,
             Math.min(Math.PI / 3.2, roomBotPitchRef.current - e.movementY * sens)
           );
+          if (Math.abs(e.movementX) > 1 || Math.abs(e.movementY) > 1) {
+            lastManualBotLookMsRef.current = performance.now();
+          }
         } else if (isMouseDown) {
           const dx = e.clientX - prevMouseX;
           const dy = e.clientY - prevMouseY;
@@ -5484,6 +5494,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             -Math.PI / 3.2,
             Math.min(Math.PI / 3.2, roomBotPitchRef.current - dy * sens)
           );
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            lastManualBotLookMsRef.current = performance.now();
+          }
         }
         return;
       }
@@ -5627,14 +5640,19 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 
-    // Resize Handler
+    // Resize Handler (ignore no-op resizes and re-render immediately so WebGL never flashes black)
     const handleResize = () => {
-      if (!container || !camera || !renderer) return;
+      if (!container || !camera || !renderer || isDisposed) return;
       const w = container.clientWidth;
       const h = container.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      if (w === lastCanvasWidth && h === lastCanvasHeight) return;
+      lastCanvasWidth = w;
+      lastCanvasHeight = h;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      renderer.render(scene, camera);
     };
     window.addEventListener('resize', handleResize);
 
@@ -5700,6 +5718,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     let perfLastSampleMs = performance.now();
     let drsLowFpsStreak = 0;
     let drsHighFpsStreak = 0;
+    let lastDrsChangeMs = 0;
 
     function tick() {
       if (isDisposed) return;
@@ -5855,11 +5874,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
             ballIsGroundedRef.current = stepRes.isGrounded;
 
-            // Physical quaternion rolling only while in sphere form on the Racecourse
-            if (stepRes.onTrack && ballSpinPivotRef.current) {
+            // Physical quaternion rolling & automatic road-following camera while on the Racecourse
+            if (stepRes.onTrack) {
               _ballHorizVel.set(ballRoomVelRef.current.x, 0, ballRoomVelRef.current.z);
               const speed = _ballHorizVel.length();
-              if (speed > 0.05) {
+              if (ballSpinPivotRef.current && speed > 0.05) {
                 _ballRollAxis.crossVectors(stepRes.surfaceNormal, _ballHorizVel);
                 if (_ballRollAxis.lengthSq() > 0.0001) {
                   _ballRollAxis.normalize();
@@ -5867,6 +5886,58 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                   _ballRollQuat.setFromAxisAngle(_ballRollAxis, rollAngle);
                   ballSpinPivotRef.current.quaternion.premultiply(_ballRollQuat);
                 }
+              }
+
+              // Smoothly align yaw & pitch to follow the race track curves and slopes (unless manually orbiting)
+              const manualLookIdle = performance.now() - lastManualBotLookMsRef.current > 450;
+              if (manualLookIdle && !keys['arrowleft'] && !keys['arrowright']) {
+                const curYaw = roomBotYawRef.current;
+                const curFwdX = Math.sin(curYaw);
+                const curFwdZ = Math.cos(curYaw);
+                let targetYaw: number | null = stepRes.roadYaw;
+
+                if (speed > 2.2) {
+                  const velDot = (_ballHorizVel.x * curFwdX + _ballHorizVel.z * curFwdZ) / speed;
+                  if (velDot > 0.35) {
+                    const velYaw = Math.atan2(_ballHorizVel.x, _ballHorizVel.z);
+                    if (targetYaw === null) {
+                      targetYaw = velYaw;
+                    } else {
+                      // Blend 75% road guardrail tangent + 25% forward travel direction for silky cornering
+                      const diffVel = Math.atan2(
+                        Math.sin(velYaw - targetYaw),
+                        Math.cos(velYaw - targetYaw)
+                      );
+                      targetYaw += diffVel * 0.25;
+                    }
+                  }
+                }
+
+                if (targetYaw !== null) {
+                  const dYaw = Math.atan2(
+                    Math.sin(targetYaw - curYaw),
+                    Math.cos(targetYaw - curYaw)
+                  );
+                  const followRate =
+                    speed > 1.2 || Math.abs(forwardInput) > 0.05
+                      ? 3.4 + Math.min(5.2, speed * 0.16)
+                      : 1.8;
+                  roomBotYawRef.current += dYaw * (1 - Math.exp(-followRate * delta));
+                }
+
+                // Tilt camera gently with hills & rollercoaster drops
+                const nextFwdX = Math.sin(roomBotYawRef.current);
+                const nextFwdZ = Math.cos(roomBotYawRef.current);
+                const roadSlope =
+                  -(stepRes.surfaceNormal.x * nextFwdX + stepRes.surfaceNormal.z * nextFwdZ) /
+                  Math.max(0.45, stepRes.surfaceNormal.y);
+                const targetPitch = THREE.MathUtils.clamp(-0.10 + roadSlope * 0.42, -0.34, 0.26);
+                roomBotPitchRef.current = THREE.MathUtils.damp(
+                  roomBotPitchRef.current,
+                  targetPitch,
+                  4.5,
+                  delta
+                );
               }
             }
 
@@ -6014,10 +6085,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
 
         // 3rd-person chase camera: elevated over-the-right-shoulder framing for hulking Minotaur & Trash-Man, dynamic chase for Ball Bot
+        const camYaw = roomBotYawRef.current;
+        const camPitch = roomBotPitchRef.current;
+        _botHorizForward.set(Math.sin(camYaw), 0, Math.cos(camYaw)).normalize();
+        _botRight.set(-Math.cos(camYaw), 0, Math.sin(camYaw)).normalize();
         _botAimDir.set(
-          Math.sin(yaw) * Math.cos(pitch),
-          Math.sin(pitch),
-          Math.cos(yaw) * Math.cos(pitch)
+          Math.sin(camYaw) * Math.cos(camPitch),
+          Math.sin(camPitch),
+          Math.cos(camYaw) * Math.cos(camPitch)
         ).normalize();
 
         const ballOnTrack = unitKind === 'ball-bot' && Boolean(racingRoomCtrlRef.current?.isOnTrack());
@@ -6048,7 +6123,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           .copy(roomBotPosRef.current)
           .addScaledVector(_botHorizForward, -camBackDist)
           .addScaledVector(_botRight, camShoulderOffset);
-        _botDesiredCamPos.y += camHeightOffset - Math.sin(pitch) * 1.4;
+        _botDesiredCamPos.y += camHeightOffset - Math.sin(camPitch) * 1.4;
 
         if (unitKind === 'minotaur') {
           const b = trainingRoomCtrlRef.current?.cameraBounds ?? { minX: -58.5, maxX: 25.0, minZ: -59.8, maxZ: -13.2 };
@@ -7931,6 +8006,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         fb.obj.rotation.z += fb.speed * rpmFactor * delta;
       }
 
+      // Apply any queued Dynamic Resolution change BEFORE rendering so the WebGL buffer is never presented blank/black
+      if (pendingDynamicDpr !== null && pendingDynamicDpr !== currentDynamicDpr) {
+        currentDynamicDpr = pendingDynamicDpr;
+        pendingDynamicDpr = null;
+        renderer.setPixelRatio(currentDynamicDpr);
+      }
+
       renderer.render(scene, camera);
 
       // Zero-re-render live FPS & rendered polygon HUD update (~4 Hz)
@@ -7953,28 +8035,29 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           polyValueRef.current.textContent = renderedTris.toLocaleString('en-US');
         }
 
-        // Smooth automatic Dynamic Resolution Scaling (DRS) targeting 60 FPS with hysteresis
-        if (!isSoftwareGl && maxDynamicDpr > minDynamicDpr) {
-          if (fps < 52) {
+        // Smooth automatic Dynamic Resolution Scaling (DRS) targeting 60 FPS with hysteresis & cooldown
+        // Queues DPR updates for the next frame before render() to avoid clearing the active drawing buffer
+        if (!isSoftwareGl && maxDynamicDpr > minDynamicDpr && perfNow - lastDrsChangeMs >= 5000) {
+          if (fps < 48) {
             drsLowFpsStreak += 1;
             drsHighFpsStreak = 0;
-            if (drsLowFpsStreak >= 6 && currentDynamicDpr > minDynamicDpr) {
-              currentDynamicDpr = Math.max(
+            if (drsLowFpsStreak >= 8 && currentDynamicDpr > minDynamicDpr) {
+              pendingDynamicDpr = Math.max(
                 minDynamicDpr,
                 Math.round((currentDynamicDpr - 0.12) * 100) / 100
               );
-              renderer.setPixelRatio(currentDynamicDpr);
+              lastDrsChangeMs = perfNow;
               drsLowFpsStreak = 0;
             }
           } else if (fps >= 58) {
             drsHighFpsStreak += 1;
             drsLowFpsStreak = 0;
-            if (drsHighFpsStreak >= 12 && currentDynamicDpr < maxDynamicDpr) {
-              currentDynamicDpr = Math.min(
+            if (drsHighFpsStreak >= 20 && currentDynamicDpr < maxDynamicDpr) {
+              pendingDynamicDpr = Math.min(
                 maxDynamicDpr,
                 Math.round((currentDynamicDpr + 0.1) * 100) / 100
               );
-              renderer.setPixelRatio(currentDynamicDpr);
+              lastDrsChangeMs = perfNow;
               drsHighFpsStreak = 0;
             }
           } else {
@@ -10134,95 +10217,131 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             </div>
           )}
 
-          {/* Minotaur & Guardian Spire Boss Combat Health Bars (Training Room 2) */}
-          {isBotControlMode && pilotUnitUi === 'minotaur' && (
-            <div className="flex flex-col items-center gap-1.5 w-[320px] sm:w-[400px]">
-              {/* Minotaur HP Bar */}
-              <div className="w-full px-3 py-1.5 rounded-xl bg-neutral-950/90 border border-sky-500/35 shadow-lg">
-                <div className="flex items-center justify-between text-[10px] font-mono-code font-bold mb-1">
-                  <span className="text-sky-300 tracking-wider uppercase">MINOTAUR</span>
-                  <span className={minotaurCombatUi.minotaurHp <= 35 ? 'text-red-400' : 'text-sky-200'}>
-                    {Math.round(minotaurCombatUi.minotaurHp)} / {minotaurCombatUi.minotaurMaxHp} HP
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-150 ${minotaurCombatUi.minotaurHp <= 35 ? 'bg-red-500' : 'bg-sky-400'}`}
-                    style={{ width: `${Math.max(0, Math.min(100, (minotaurCombatUi.minotaurHp / Math.max(1, minotaurCombatUi.minotaurMaxHp)) * 100))}%` }}
-                  />
-                </div>
-              </div>
+          {/* Compact Single-Row Minotaur & Guardian Spire Combat HUD (minimal screen footprint) */}
+          {isBotControlMode && pilotUnitUi === 'minotaur' && (() => {
+            const showEnemyHud =
+              minotaurCombatUi.playerInArena ||
+              minotaurCombatUi.enemyCrumbled ||
+              minotaurCombatUi.enemyHp < minotaurCombatUi.enemyMaxHp;
+            const minoPct = Math.max(
+              0,
+              Math.min(100, (minotaurCombatUi.minotaurHp / Math.max(1, minotaurCombatUi.minotaurMaxHp)) * 100)
+            );
+            const enemyPct = Math.max(
+              0,
+              Math.min(100, (minotaurCombatUi.enemyHp / Math.max(1, minotaurCombatUi.enemyMaxHp)) * 100)
+            );
+            const sec = Math.max(
+              0,
+              minotaurCombatUi.victoryRecorded && minotaurCombatUi.victoryTimeSeconds !== null
+                ? minotaurCombatUi.victoryTimeSeconds
+                : minotaurCombatUi.fightElapsedSeconds
+            );
+            const m = Math.floor(sec / 60);
+            const s = Math.floor(sec % 60);
+            const d = Math.floor((sec * 10) % 10);
+            const timeLabel = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
+            const attemptsLabel =
+              minotaurCombatUi.victoryRecorded && minotaurCombatUi.victoryAttempts !== null
+                ? minotaurCombatUi.victoryAttempts
+                : minotaurCombatUi.fightAttempts;
 
-              {/* Guardian Spire Boss HP Bar (shown when inside arena or boss is damaged/crumbled) */}
-              {(minotaurCombatUi.playerInArena || minotaurCombatUi.enemyCrumbled || minotaurCombatUi.enemyHp < minotaurCombatUi.enemyMaxHp) && (
-                <div className={`w-full px-3 py-1.5 rounded-xl bg-neutral-950/90 border shadow-lg ${minotaurCombatUi.enemyCrumbled ? 'border-amber-500/50' : 'border-emerald-500/40'}`}>
-                <div className="flex items-center justify-between text-[10px] font-mono-code font-bold mb-1">
-                  <span className={minotaurCombatUi.enemyCrumbled ? 'text-amber-300 uppercase' : 'text-emerald-300 uppercase'}>
-                    GUARDIAN SPIRE {minotaurCombatUi.enemyCrumbled ? '· DERRUMBADO' : ''}
-                  </span>
-                  <span className={minotaurCombatUi.enemyCrumbled ? 'text-amber-200' : 'text-emerald-200'}>
-                    {minotaurCombatUi.enemyCrumbled
-                      ? 'USA REDO BUTTON'
-                      : `${Math.round(minotaurCombatUi.enemyHp)} / ${minotaurCombatUi.enemyMaxHp} HP`}
-                  </span>
-                </div>
-                <div className="w-full h-2 rounded-full bg-neutral-800 overflow-hidden">
-                  <div
-                    className={`h-full transition-all duration-150 ${minotaurCombatUi.enemyHp / Math.max(1, minotaurCombatUi.enemyMaxHp) <= 0.35 ? 'bg-orange-500' : 'bg-emerald-400'}`}
-                    style={{ width: `${Math.max(0, Math.min(100, (minotaurCombatUi.enemyHp / Math.max(1, minotaurCombatUi.enemyMaxHp)) * 100))}%` }}
-                  />
-                </div>
-                <div className="mt-1 flex items-center justify-between text-[10px] font-mono-code text-neutral-300">
-                  <span>
-                    TIEMPO:{' '}
-                    <strong className={minotaurCombatUi.victoryRecorded ? 'text-emerald-300' : 'text-amber-300'}>
-                      {(() => {
-                        const sec = Math.max(
-                          0,
-                          minotaurCombatUi.victoryRecorded && minotaurCombatUi.victoryTimeSeconds !== null
-                            ? minotaurCombatUi.victoryTimeSeconds
-                            : minotaurCombatUi.fightElapsedSeconds
-                        );
-                        const m = Math.floor(sec / 60);
-                        const s = Math.floor(sec % 60);
-                        const d = Math.floor((sec * 10) % 10);
-                        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${d}`;
-                      })()}
-                    </strong>
-                  </span>
-                  <span>
-                    INTENTOS:{' '}
-                    <strong className="text-amber-300">
-                      {minotaurCombatUi.victoryRecorded && minotaurCombatUi.victoryAttempts !== null
-                        ? minotaurCombatUi.victoryAttempts
-                        : minotaurCombatUi.fightAttempts}
-                    </strong>
-                  </span>
-                  {minotaurCombatUi.victoryRecorded && minotaurCombatUi.victoryHpRemaining !== null && (
-                    <span>
-                      VIDA:{' '}
-                      <strong className="text-sky-300">
-                        {minotaurCombatUi.victoryHpRemaining}/{minotaurCombatUi.minotaurMaxHp}
-                      </strong>
-                    </span>
+            return (
+              <div className="flex flex-col items-center gap-1">
+                <div
+                  className={`px-2.5 py-1 rounded-xl bg-neutral-950/88 border border-white/15 shadow-lg flex items-center gap-2.5 ${
+                    showEnemyHud
+                      ? 'w-[min(390px,calc(100vw-11rem))]'
+                      : 'w-[min(190px,calc(100vw-11rem))]'
+                  }`}
+                >
+                  {/* Minotaur Compact HP */}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between text-[9px] font-mono-code font-bold leading-none mb-1">
+                      <span className="text-sky-300 tracking-wider uppercase truncate">MINOTAUR</span>
+                      <span
+                        className={`tabular-nums shrink-0 ml-1 ${
+                          minotaurCombatUi.minotaurHp <= 35 ? 'text-red-400' : 'text-sky-200'
+                        }`}
+                      >
+                        {Math.round(minotaurCombatUi.minotaurHp)}/{minotaurCombatUi.minotaurMaxHp}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-all duration-150 ${
+                          minotaurCombatUi.minotaurHp <= 35 ? 'bg-red-500' : 'bg-sky-400'
+                        }`}
+                        style={{ width: `${minoPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Guardian Spire Compact HP (Side-by-side) */}
+                  {showEnemyHud && (
+                    <>
+                      <span className="w-px h-5 bg-white/15 shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between text-[9px] font-mono-code font-bold leading-none mb-1">
+                          <span
+                            className={`uppercase truncate ${
+                              minotaurCombatUi.enemyCrumbled ? 'text-amber-300' : 'text-emerald-300'
+                            }`}
+                          >
+                            {minotaurCombatUi.enemyCrumbled ? 'DERRUMBADO' : 'SPIRE'}
+                          </span>
+                          <span
+                            className={`tabular-nums shrink-0 ml-1 ${
+                              minotaurCombatUi.enemyCrumbled ? 'text-amber-200' : 'text-emerald-200'
+                            }`}
+                          >
+                            {minotaurCombatUi.enemyCrumbled
+                              ? 'REDO'
+                              : `${Math.round(minotaurCombatUi.enemyHp)}/${minotaurCombatUi.enemyMaxHp}`}
+                          </span>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-neutral-800 overflow-hidden">
+                          <div
+                            className={`h-full transition-all duration-150 ${
+                              enemyPct <= 35 ? 'bg-orange-500' : 'bg-emerald-400'
+                            }`}
+                            style={{ width: `${enemyPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    </>
                   )}
                 </div>
-              </div>
-            )}
 
-            {minotaurCombatUi.nearRedoButton && (
-              <div className="px-3 py-1 rounded-xl bg-emerald-950/90 border border-emerald-400/60 text-emerald-200 text-[11px] font-mono-code font-semibold shadow-xl">
-                REDO BUTTON · Pulsa [E] o clic para reaparecer al Guardian Spire
-              </div>
-            )}
+                {/* Ultra-thin inline timer/attempts line when fighting */}
+                {showEnemyHud && (
+                  <div className="px-2 py-0.5 rounded-lg bg-neutral-950/75 border border-white/10 text-[9px] font-mono-code text-neutral-300 flex items-center gap-2 leading-none">
+                    <span>
+                      <strong className={minotaurCombatUi.victoryRecorded ? 'text-emerald-300' : 'text-amber-300'}>
+                        {timeLabel}
+                      </strong>
+                    </span>
+                    <span className="text-neutral-600">·</span>
+                    <span>
+                      Int. <strong className="text-amber-300">{attemptsLabel}</strong>
+                    </span>
+                  </div>
+                )}
 
-            {!minotaurCombatUi.nearRedoButton && minotaurCombatUi.nearBrickFix && (
-              <div className="px-3 py-1 rounded-xl bg-sky-950/90 border border-sky-400/60 text-sky-200 text-[11px] font-mono-code font-semibold shadow-xl">
-                BRICK FIX · Pulsa [E] o clic para reparar los muros
+                {minotaurCombatUi.nearRedoButton && (
+                  <div className="px-2.5 py-0.5 rounded-lg bg-emerald-950/90 border border-emerald-400/60 text-emerald-200 text-[10px] font-mono-code font-semibold shadow-lg">
+                    REDO · Reaparecer Spire
+                  </div>
+                )}
+
+                {!minotaurCombatUi.nearRedoButton && minotaurCombatUi.nearBrickFix && (
+                  <div className="px-2.5 py-0.5 rounded-lg bg-sky-950/90 border border-sky-400/60 text-sky-200 text-[10px] font-mono-code font-semibold shadow-lg">
+                    BRICK FIX · Reparar muros
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-        )}
+            );
+          })()}
 
         {isBotControlMode && pilotUnitUi === 'ball-bot' && ballOnTeleporterUi && !raceOnTrackUi && (
           <div className="px-3.5 py-1.5 rounded-xl bg-amber-950/90 border border-amber-400/60 text-amber-200 text-[11px] font-mono-code font-semibold shadow-xl">
@@ -10306,9 +10425,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                           ? 'Teleporter'
                           : 'Globo'}
                   </div>
-                  {pilotUnitUi === 'trash-man' && (
-                    <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">E</kbd> Trash Chute</div>
-                  )}
                   <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">R</kbd> Reiniciar</div>
                   <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">BKSP</kbd> Volver Lab</div>
                 </div>

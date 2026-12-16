@@ -727,7 +727,7 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                           ? pilotState.activeUnitId === 'minotaur'
                             ? 'WASD Mover · Shift Correr · Clic/G Puño · Clic Der/F Ímpetu · [E] Redo/Brick Fix · [R] Reiniciar'
                             : pilotState.activeUnitId === 'trash-man'
-                              ? 'WASD Mover · Mouse Apuntar · Clic/G Comer Basura (+1 Chatarra) · Clic Der/F Escupir al Scrap Hole · [E] Sacar de Trash Chute (máx. 5)'
+                              ? 'WASD Mover · Mouse Apuntar · Clic/G Comer Basura (+1 Chatarra) · Clic Der/F Escupir al Scrap Hole'
                               : pilotState.activeUnitId === 'ball-bot'
                                 ? 'WASD Rodar · Mouse Girar · Shift/Clic Turbo · Space Saltar · Sobre Teleporter + Clic Der: Racecourse · [T] Volver Bahía · [R] Reiniciar'
                                 : 'WASD Volar · Mouse Apuntar · Clic/G Atacar · Clic Der/F Globo · [1]/[2]/Tab Cambiar · [R] Reiniciar · Space/Shift Altura'
@@ -756,16 +756,6 @@ export const BottomDock: React.FC<BottomDockProps> = ({
                               </span>
                             </button>
                           )}
-
-                        {pilotState.activeUnitId === 'trash-man' && onDispenseTrashChute && (
-                          <button
-                            onClick={onDispenseTrashChute}
-                            className="px-2.5 py-1.5 rounded-lg bg-sky-900/80 hover:bg-sky-800 text-[#38BDF8] border border-[#38BDF8]/60 text-[11px] font-mono-code font-bold flex items-center gap-1 cursor-pointer transition-colors"
-                            title="Sacar cubo de basura del trash chute [E] (máx. 5)"
-                          >
-                            <span>Trash Chute [E] ({pilotState.totalTrashCount ?? 1}/{pilotState.maxTrashCount ?? 5})</span>
-                          </button>
-                        )}
 
                         {onResetDummies && (
                           <button
