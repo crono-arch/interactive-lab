@@ -869,16 +869,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       roomBotGroupRef.current
     );
 
-    let dummiesDown = 0;
-    const totalDummies = dummyStatesRef.current.size;
-    dummyStatesRef.current.forEach((st) => {
-      if (st.knocked) dummiesDown++;
-    });
+    const totalDummies = dummyStatesRef.current.size || 3;
+    const dummiesDown = Math.min(totalDummies, waterRangeKnockdownsRef.current);
 
     const unitKind = roomUnitKindRef.current;
-    let primaryCounterLabel = 'Abatidos';
+    let primaryCounterLabel = 'Objetivos';
     let primaryCounterValue = dummiesDown;
-    let primaryCounterTotal = totalDummies || 3;
+    let primaryCounterTotal = totalDummies;
 
     let scrapCharges = 0;
     let totalTrashCount = 0;
@@ -956,19 +953,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     });
 
     if (waterRangeScoreboardCtrlRef.current) {
-      const targets: Array<{ label: string; hpRatio: number; knocked: boolean }> = [];
-      let idx = 1;
-      dummyStatesRef.current.forEach((st) => {
-        targets.push({
-          label: `BLANCO ${idx++}`,
-          hpRatio: st.maxHp > 0 ? Math.max(0, Math.min(1, st.hp / st.maxHp)) : 1,
-          knocked: st.knocked,
-        });
-      });
       waterRangeScoreboardCtrlRef.current.update({
-        targets,
+        targets: [],
         dummiesDown,
-        totalDummies: totalDummies || 3,
+        totalDummies,
         totalKnockdowns: waterRangeKnockdownsRef.current,
         attackMode: botAttackModeRef.current,
         certified: Boolean(certificationStateRef.current.units['watering-bot']?.certified),
@@ -990,31 +978,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         sound.playDummyKnockdown();
         notifyPilotState();
         onObjectSelectedRef.current?.(
-          `Blanco Derribado: ${st.name}`,
+          `Blanco Derrotado: ${st.name}`,
           st.isMiddle
-            ? 'El blanco central recibió daño suficiente y se dobló hacia arriba (volverá en 5s).'
-            : 'El blanco lateral recibió daño suficiente y se dobló hacia abajo (volverá en 5s).'
+            ? '+1 punto registrado en el marcador (el blanco volverá a subir en 5s sin quitar el punto).'
+            : '+1 punto registrado en el marcador (el blanco volverá a subir en 5s sin quitar el punto).'
         );
-      } else if (waterRangeScoreboardCtrlRef.current) {
-        const targets: Array<{ label: string; hpRatio: number; knocked: boolean }> = [];
-        let downNow = 0;
-        let idx = 1;
-        dummyStatesRef.current.forEach((d) => {
-          if (d.knocked) downNow++;
-          targets.push({
-            label: `BLANCO ${idx++}`,
-            hpRatio: d.maxHp > 0 ? Math.max(0, Math.min(1, d.hp / d.maxHp)) : 1,
-            knocked: d.knocked,
-          });
-        });
-        waterRangeScoreboardCtrlRef.current.update({
-          targets,
-          dummiesDown: downNow,
-          totalDummies: dummyStatesRef.current.size || 3,
-          totalKnockdowns: waterRangeKnockdownsRef.current,
-          attackMode: botAttackModeRef.current,
-          certified: Boolean(certificationStateRef.current.units['watering-bot']?.certified),
-        });
       }
     },
     [notifyPilotState]
@@ -1085,11 +1053,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       st.root.position.copy(st.restPos);
       st.root.quaternion.copy(st.restQuat);
     });
+    waterRangeKnockdownsRef.current = 0;
     sound.playClick(1050);
     notifyPilotState();
     onObjectSelectedRef.current?.(
-      'Blancos Reiniciados',
-      'Los 3 target dummies volvieron a su posición vertical inicial (100% HP).'
+      'Marcador y Blancos Reiniciados',
+      'Los 3 blancos volvieron a su posición vertical inicial y el marcador volvió a 0.'
     );
   }, [notifyPilotState]);
 
@@ -7409,7 +7378,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       });
       if (anyDummyAutoRecovered) {
         sound.playClick(980);
-        notifyPilotState();
       }
 
       // Control Pedestal 3D controller symbol & proximity indicator

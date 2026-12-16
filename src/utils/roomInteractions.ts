@@ -4251,17 +4251,16 @@ export function createWaterBotScoreboardController(
   }
 
   const update = (snap: WaterBotScoreboardSnapshot) => {
-    const targetSig = snap.targets
-      .map((t) => (t.knocked ? '1' : '0'))
-      .join(',');
-    const sig = `${snap.dummiesDown}|${snap.totalDummies}|${snap.totalKnockdowns}|${snap.attackMode}|${snap.certified ? 1 : 0}|${targetSig}`;
+    const total = Math.max(1, snap.totalDummies);
+    const goalScore = Math.min(total, Math.max(snap.dummiesDown, snap.totalKnockdowns));
+    const sig = `${goalScore}|${total}|${snap.totalKnockdowns}|${snap.attackMode}|${snap.certified ? 1 : 0}`;
     if (sig === lastSig) return;
     lastSig = sig;
 
     const w = 1024;
     const h = 848;
-    const allDown = snap.totalDummies > 0 && snap.dummiesDown >= snap.totalDummies;
-    const accentMain = allDown || snap.certified ? '#fbbf24' : '#38bdf8';
+    const allCompleted = goalScore >= total;
+    const accentMain = allCompleted || snap.certified ? '#fbbf24' : '#38bdf8';
 
     ctx.save();
     ctx.scale(canvas.width / w, canvas.height / h);
@@ -4276,7 +4275,7 @@ export function createWaterBotScoreboardController(
     // Header banner
     ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
     ctx.fillRect(46, 44, w - 92, 108);
-    ctx.strokeStyle = allDown || snap.certified ? 'rgba(251, 191, 36, 0.7)' : 'rgba(56, 189, 248, 0.55)';
+    ctx.strokeStyle = allCompleted || snap.certified ? 'rgba(251, 191, 36, 0.7)' : 'rgba(56, 189, 248, 0.55)';
     ctx.lineWidth = 3;
     ctx.strokeRect(46, 44, w - 92, 108);
 
@@ -4293,21 +4292,21 @@ export function createWaterBotScoreboardController(
     const badgeY = 66;
     const badgeW = 244;
     const badgeH = 64;
-    const statusLabel = allDown
+    const statusLabel = allCompleted
       ? '¡COMPLETADO!'
       : snap.certified
         ? 'CERTIFICADO'
-        : snap.dummiesDown > 0 || snap.totalKnockdowns > 0
+        : snap.totalKnockdowns > 0
           ? 'EN PRUEBA'
           : 'LISTO';
-    const badgeBg = allDown || snap.certified
+    const badgeBg = allCompleted || snap.certified
       ? 'rgba(245, 158, 11, 0.22)'
-      : snap.dummiesDown > 0
+      : snap.totalKnockdowns > 0
         ? 'rgba(34, 197, 94, 0.2)'
         : 'rgba(56, 189, 248, 0.16)';
-    const badgeBorder = allDown || snap.certified
+    const badgeBorder = allCompleted || snap.certified
       ? '#fbbf24'
-      : snap.dummiesDown > 0
+      : snap.totalKnockdowns > 0
         ? '#4ade80'
         : '#38bdf8';
     ctx.fillStyle = badgeBg;
@@ -4320,7 +4319,7 @@ export function createWaterBotScoreboardController(
     ctx.font = '800 23px "JetBrains Mono", monospace';
     ctx.fillText(statusLabel, badgeX + badgeW / 2, badgeY + 41);
 
-    // Targets Panel
+    // Cumulative Objectives Panel
     ctx.fillStyle = 'rgba(10, 19, 34, 0.92)';
     ctx.fillRect(46, 172, w - 92, 260);
     ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
@@ -4329,65 +4328,58 @@ export function createWaterBotScoreboardController(
 
     const barX = 78;
     const barW = w - 156;
-    const total = Math.max(1, snap.totalDummies);
-    const downRatio = Math.max(0, Math.min(1, snap.dummiesDown / total));
+    const progressRatio = Math.max(0, Math.min(1, goalScore / total));
 
     ctx.textAlign = 'left';
     ctx.fillStyle = '#94a3b8';
     ctx.font = '700 22px "JetBrains Mono", monospace';
-    ctx.fillText('BLANCOS ABATIDOS EN RONDA', barX, 218);
+    ctx.fillText('OBJETIVOS DE TIRO COMPLETADOS', barX, 218);
     ctx.textAlign = 'right';
-    ctx.fillStyle = allDown ? '#fbbf24' : '#38bdf8';
+    ctx.fillStyle = allCompleted ? '#fbbf24' : '#38bdf8';
     ctx.font = '900 30px "JetBrains Mono", monospace';
-    ctx.fillText(`${snap.dummiesDown} / ${snap.totalDummies} OBJETIVOS`, barX + barW, 220);
+    ctx.fillText(`${goalScore} / ${total} PUNTOS`, barX + barW, 220);
 
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(barX, 238, barW, 34);
-    ctx.fillStyle = allDown ? '#f59e0b' : '#06b6d4';
-    ctx.fillRect(barX, 238, Math.round(barW * downRatio), 34);
+    ctx.fillStyle = allCompleted ? '#f59e0b' : '#06b6d4';
+    ctx.fillRect(barX, 238, Math.round(barW * progressRatio), 34);
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
     ctx.lineWidth = 2;
     ctx.strokeRect(barX, 238, barW, 34);
 
-    // Individual Target Dummy cards
-    const displayTargets: WaterBotTargetStatus[] =
-      snap.targets.length > 0
-        ? snap.targets.slice(0, 3)
-        : [
-            { label: 'BLANCO 1', hpRatio: 1, knocked: false },
-            { label: 'BLANCO 2', hpRatio: 1, knocked: false },
-            { label: 'BLANCO 3', hpRatio: 1, knocked: false },
-          ];
+    // Persistent objective milestone cards (never revert when targets stand back up)
+    const milestoneCount = Math.min(3, total);
     const tGap = 20;
-    const tW = Math.floor((barW - tGap * (displayTargets.length - 1)) / displayTargets.length);
+    const tW = Math.floor((barW - tGap * (milestoneCount - 1)) / milestoneCount);
     const tY = 294;
     const tH = 114;
 
-    displayTargets.forEach((t, idx) => {
+    for (let idx = 0; idx < milestoneCount; idx++) {
+      const achieved = goalScore >= idx + 1;
       const tx = barX + idx * (tW + tGap);
-      ctx.fillStyle = t.knocked ? 'rgba(34, 197, 94, 0.16)' : 'rgba(15, 23, 42, 0.92)';
+      ctx.fillStyle = achieved ? 'rgba(34, 197, 94, 0.16)' : 'rgba(15, 23, 42, 0.92)';
       ctx.fillRect(tx, tY, tW, tH);
-      ctx.strokeStyle = t.knocked ? '#4ade80' : '#f87171';
+      ctx.strokeStyle = achieved ? '#4ade80' : 'rgba(148, 163, 184, 0.35)';
       ctx.lineWidth = 2.5;
       ctx.strokeRect(tx, tY, tW, tH);
 
       ctx.textAlign = 'center';
       ctx.fillStyle = '#94a3b8';
       ctx.font = '700 20px "JetBrains Mono", monospace';
-      ctx.fillText(t.label, tx + tW / 2, tY + 34);
+      ctx.fillText(`OBJETIVO ${idx + 1}`, tx + tW / 2, tY + 34);
 
-      ctx.fillStyle = t.knocked ? '#4ade80' : '#f87171';
+      ctx.fillStyle = achieved ? '#4ade80' : '#64748b';
       ctx.font = '900 30px "JetBrains Mono", monospace';
-      ctx.fillText(t.knocked ? 'ABATIDO' : 'ACTIVO', tx + tW / 2, tY + 74);
+      ctx.fillText(achieved ? 'LOGRADO' : 'PENDIENTE', tx + tW / 2, tY + 74);
 
-      ctx.fillStyle = '#cbd5e1';
+      ctx.fillStyle = achieved ? '#bbf7d0' : '#94a3b8';
       ctx.font = '600 15px "JetBrains Mono", monospace';
       ctx.fillText(
-        t.knocked ? 'RECUPERA EN 5s' : 'EN PIE',
+        achieved ? '+1 PUNTO CONSERVADO' : 'DERROTA UN BLANCO',
         tx + tW / 2,
         tY + 101
       );
-    });
+    }
 
     // 3 Telemetry Cards
     const cardY = 456;
@@ -4396,16 +4388,16 @@ export function createWaterBotScoreboardController(
     const cardW = Math.floor((w - 92 - cardGap * 2) / 3);
     const cards = [
       {
-        title: 'ABATIDOS',
-        value: `${snap.dummiesDown}/${snap.totalDummies}`,
-        sub: allDown ? '¡RONDA PERFECTA!' : 'DERRIBA LOS 3',
-        accent: allDown ? '#fbbf24' : '#38bdf8',
+        title: 'OBJETIVO',
+        value: `${goalScore}/${total}`,
+        sub: allCompleted ? '¡META CUMPLIDA!' : `DERROTA ${total} BLANCOS`,
+        accent: allCompleted ? '#fbbf24' : '#38bdf8',
       },
       {
-        title: 'DERRIBOS TOTALES',
+        title: 'PUNTOS TOTALES',
         value: `${snap.totalKnockdowns}`,
-        sub: snap.totalKnockdowns >= 3 ? 'META SUPERADA' : 'SESIÓN ACTUAL',
-        accent: snap.totalKnockdowns >= 3 ? '#4ade80' : '#7dd3fc',
+        sub: snap.totalKnockdowns >= total ? 'META SUPERADA' : 'ACUMULADOS',
+        accent: snap.totalKnockdowns >= total ? '#4ade80' : '#7dd3fc',
       },
       {
         title: 'MODO DE DISPARO',
@@ -4448,7 +4440,7 @@ export function createWaterBotScoreboardController(
     ctx.fillStyle = '#e2e8f0';
     ctx.font = '700 22px "JetBrains Mono", monospace';
     ctx.fillText(
-      'CLIC / [G] DISPARAR AGUA  ·  [Q] CHORRO / GLOBOS  ·  [R] REINICIAR BLANCOS',
+      'CLIC / [G] DISPARAR AGUA  ·  [Q] CHORRO / GLOBOS  ·  [R] REINICIAR MARCADOR',
       w / 2,
       758
     );
@@ -4459,11 +4451,7 @@ export function createWaterBotScoreboardController(
 
   // Initial render so screen is immediately crisp on mount
   update({
-    targets: [
-      { label: 'BLANCO 1', hpRatio: 1, knocked: false },
-      { label: 'BLANCO 2', hpRatio: 1, knocked: false },
-      { label: 'BLANCO 3', hpRatio: 1, knocked: false },
-    ],
+    targets: [],
     dummiesDown: 0,
     totalDummies: 3,
     totalKnockdowns: 0,
