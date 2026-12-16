@@ -92,29 +92,14 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
 
   return (
     <>
-      {/* Mobile tap-outside backdrop when objectives panel is expanded */}
-      {isMobile && isOpen && (
-        <div
-          onPointerDown={() => {
-            sound.playClick(880);
-            onToggleOpen();
-          }}
-          className="fixed inset-0 z-30 bg-black/45 backdrop-blur-[2px] pointer-events-auto"
-        />
-      )}
-
       <aside
         style={
           isMobile
             ? { left: 'max(10px, env(safe-area-inset-left))' }
             : undefined
         }
-        className={`fixed pointer-events-auto ${
-          isMobile
-            ? isOpen
-              ? 'top-11 z-40'
-              : 'top-11 z-20'
-            : 'top-14 left-3.5 z-20'
+        className={`fixed pointer-events-auto z-20 ${
+          isMobile ? 'top-11' : 'top-14 left-3.5'
         }`}
       >
         {!isOpen ? (
@@ -123,8 +108,8 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
               sound.playClick(950);
               onToggleOpen();
             }}
-            className={`rounded-xl bg-neutral-950/90 hover:bg-neutral-900 border border-white/10 shadow-lg flex items-center cursor-pointer transition-colors ${
-              isMobile ? 'px-2 py-1 min-h-[30px] gap-1.5' : 'px-3 py-1.5 gap-2'
+            className={`rounded-xl bg-neutral-950/88 hover:bg-neutral-900 border border-white/10 shadow-lg flex items-center cursor-pointer transition-colors ${
+              isMobile ? 'px-2 py-1 min-h-[28px] gap-1.5' : 'px-3 py-1.5 gap-2'
             }`}
           >
             <ClipboardList className={`${isMobile ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-cyan-400 shrink-0`} />
@@ -151,10 +136,10 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
           </button>
         ) : (
           <div
-            className={`bg-neutral-950/95 border border-white/15 rounded-xl shadow-2xl overflow-hidden ${
+            className={`border border-white/15 rounded-xl shadow-xl overflow-hidden ${
               isMobile
-                ? 'w-[min(440px,calc(100vw-1.5rem))]'
-                : 'w-[258px] max-w-[calc(100vw-1.75rem)]'
+                ? 'bg-neutral-950/82 w-[min(320px,calc(48vw-0.5rem))] min-w-[200px] max-w-[calc(100vw-1.5rem)]'
+                : 'bg-neutral-950/95 w-[258px] max-w-[calc(100vw-1.75rem)]'
             }`}
           >
             <button
@@ -163,48 +148,52 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
                 onToggleOpen();
               }}
               className={`w-full flex items-center justify-between hover:bg-white/5 border-b border-white/10 cursor-pointer transition-colors ${
-                isMobile ? 'px-2.5 py-1.5 min-h-[34px]' : 'px-3 py-2'
+                isMobile ? 'px-2 py-1 min-h-[26px]' : 'px-3 py-2'
               }`}
             >
               <div className="flex items-center gap-1.5 min-w-0">
-                <ClipboardList className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="text-[10px] font-orbitron font-bold tracking-wider uppercase text-neutral-100 whitespace-nowrap">
+                <ClipboardList className={`${isMobile ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-cyan-400 shrink-0`} />
+                <span
+                  className={`${
+                    isMobile ? 'text-[9.5px]' : 'text-[10px]'
+                  } font-orbitron font-bold tracking-wider uppercase text-neutral-100 whitespace-nowrap`}
+                >
                   Objetivos
                 </span>
                 {isMobile && (
                   <>
-                    <span className="text-[10px] text-neutral-600" aria-hidden="true">
+                    <span className="text-[9.5px] text-neutral-600" aria-hidden="true">
                       ·
                     </span>
                     <span
-                      className={`text-[10px] font-mono-code font-semibold truncate ${
+                      className={`text-[9.5px] font-mono-code font-semibold tabular-nums whitespace-nowrap ${
                         rank.isMaster ? 'text-amber-300' : 'text-cyan-300'
                       }`}
                     >
-                      {rank.title} ({rank.certifiedCount}/{rank.totalCount})
+                      {rank.certifiedCount}/{rank.totalCount}
                     </span>
                   </>
                 )}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-[10px] font-mono-code tabular-nums text-neutral-400">
+              <div className="flex items-center gap-1 shrink-0">
+                <span className="text-[9.5px] font-mono-code tabular-nums text-neutral-400">
                   {completedSteps}/{steps.length}
                 </span>
-                <ChevronUp className="w-3.5 h-3.5 text-neutral-400" />
+                <ChevronUp className="w-3 h-3 text-neutral-400" />
               </div>
             </button>
 
             <div
               className={`overflow-y-auto ${
                 isMobile
-                  ? 'p-2 max-h-[calc(100dvh-5.25rem)]'
+                  ? 'p-1.5 max-h-[calc(100dvh-10.5rem)]'
                   : 'p-2.5 space-y-2.5 max-h-[56vh]'
               }`}
             >
               <div
                 className={
                   isMobile
-                    ? 'grid grid-cols-1 min-[480px]:grid-cols-2 gap-2'
+                    ? 'grid grid-cols-1 min-[560px]:grid-cols-2 gap-1.5'
                     : 'space-y-2.5'
                 }
               >
@@ -319,7 +308,7 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
                 <div
                   className={
                     isMobile
-                      ? 'pt-1.5 min-[480px]:pt-0 min-[480px]:pl-2 border-t min-[480px]:border-t-0 min-[480px]:border-l border-white/10 space-y-1'
+                      ? 'pt-1 min-[560px]:pt-0 min-[560px]:pl-1.5 border-t min-[560px]:border-t-0 min-[560px]:border-l border-white/10 space-y-0.5'
                       : 'pt-2 border-t border-white/10 space-y-1'
                   }
                 >
@@ -332,29 +321,25 @@ export const ObjectivesPanel: React.FC<ObjectivesPanelProps> = ({
                     >
                       {step.done ? (
                         <CheckCircle2
-                          className={`${isMobile ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-emerald-400 shrink-0 mt-0.5`}
+                          className={`${isMobile ? 'w-2.5 h-2.5 mt-0.5' : 'w-3.5 h-3.5 mt-0.5'} text-emerald-400 shrink-0`}
                         />
                       ) : (
                         <Circle
-                          className={`${isMobile ? 'w-3 h-3' : 'w-3.5 h-3.5'} text-neutral-600 shrink-0 mt-0.5`}
+                          className={`${isMobile ? 'w-2.5 h-2.5 mt-0.5' : 'w-3.5 h-3.5 mt-0.5'} text-neutral-600 shrink-0`}
                         />
                       )}
                       <div className="min-w-0">
                         <div
                           className={`${
-                            isMobile ? 'text-[10px]' : 'text-[11px]'
+                            isMobile ? 'text-[9.5px] truncate' : 'text-[11px]'
                           } font-mono-code leading-tight ${
                             step.done ? 'text-emerald-300/80 line-through' : 'text-neutral-200'
                           }`}
                         >
                           {idx + 1}. {step.title}
                         </div>
-                        {(!isMobile || !step.done) && (
-                          <p
-                            className={`${
-                              isMobile ? 'text-[9.5px] leading-tight' : 'text-[10px] leading-snug'
-                            } text-neutral-400 mt-0.5`}
-                          >
+                        {!isMobile && (
+                          <p className="text-[10px] leading-snug text-neutral-400 mt-0.5">
                             {step.detail}
                           </p>
                         )}

@@ -121,16 +121,13 @@ export const App: React.FC = () => {
 
   const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectMobileDevice());
   const manualMobileOverrideRef = useRef<boolean | null>(null);
-  const [objectivesOpen, setObjectivesOpen] = useState<boolean>(() => !detectMobileDevice());
+  const [objectivesOpen, setObjectivesOpen] = useState<boolean>(true);
 
   const handleToggleMobileControls = useCallback(() => {
     sound.playClick(1000);
     setIsMobileDevice((prev) => {
       const next = !prev;
       manualMobileOverrideRef.current = next;
-      if (next) {
-        setObjectivesOpen(false);
-      }
       return next;
     });
   }, []);
@@ -139,23 +136,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     const syncDevice = () => {
       if (manualMobileOverrideRef.current !== null) return;
-      const detected = detectMobileDevice();
-      setIsMobileDevice((prev) => {
-        if (prev !== detected && detected) {
-          setObjectivesOpen(false);
-        }
-        return detected;
-      });
+      setIsMobileDevice(detectMobileDevice());
     };
 
     const coarseMq = window.matchMedia?.('(pointer: coarse)');
     const handlePointerDown = (e: PointerEvent) => {
       if (manualMobileOverrideRef.current !== null) return;
       if (e.pointerType === 'touch') {
-        setIsMobileDevice((prev) => {
-          if (!prev) setObjectivesOpen(false);
-          return true;
-        });
+        setIsMobileDevice(true);
       }
     };
 

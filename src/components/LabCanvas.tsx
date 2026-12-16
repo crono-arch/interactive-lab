@@ -4452,20 +4452,24 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       return;
     }
 
-    // Lab Walk Mode: first raycast center crosshair so pointing at Left/Right arrows, Select, or Pedestal works accurately
+    // Lab Walk Mode: strictly interact ONLY with the 3D object aimed at by the center crosshair (never fallback to selecting the room)
     if (cameraRef.current && loadedModelGroupRef.current) {
       const centerRay = new THREE.Raycaster();
       centerRay.setFromCamera(new THREE.Vector2(0, 0), cameraRef.current);
       const rawHits = centerRay.intersectObjects(loadedModelGroupRef.current.children, true);
       const visibleHits = rawHits.filter((hit) => isObjectEffectivelyVisible(hit.object));
       if (visibleHits.length > 0) {
-        const hitObj = visibleHits[0].object;
+        const firstHit = visibleHits[0];
+        const hitObj = firstHit.object;
         const hitName = (hitObj.name || hitObj.parent?.name || '').toLowerCase();
         let cur: THREE.Object3D | null = hitObj;
         let isLeft = false;
         let isRight = false;
         let isSelect = false;
         let isPedestal = false;
+        let isDoor = false;
+        let isWhiteBoard = false;
+        let isCautionScreen = false;
         while (cur && cur !== loadedModelGroupRef.current) {
           const n = (cur.name || '').toLowerCase();
           if (cur.userData?.isLeftButton || n.includes('left-button') || n.includes('left_button')) {
@@ -4489,9 +4493,31 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             isPedestal = true;
             break;
           }
+          if (
+            cur.userData?.isDoorTouchScreen ||
+            (n.includes('door') && !n.includes('frame') && !n.includes('wall'))
+          ) {
+            isDoor = true;
+            break;
+          }
+          if (cur.userData?.isWhiteBoard || n.includes('white board')) {
+            isWhiteBoard = true;
+            break;
+          }
+          if (cur.userData?.isCautionScreen) {
+            isCautionScreen = true;
+            break;
+          }
           cur = cur.parent;
         }
 
+        if (isDoor) {
+          const nextDoor = !doorOpenRef.current;
+          doorOpenRef.current = nextDoor;
+          sound.playDoorServo(nextDoor);
+          onSetDoorOpenRef.current?.(nextDoor);
+          return;
+        }
         if (isLeft) {
           startHold('left');
           return;
@@ -4508,11 +4534,32 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           enterBotControlMode();
           return;
         }
+        if (isWhiteBoard) {
+          sound.playScanTone();
+          onObjectSelectedRef.current?.(
+            'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
+            "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
+          );
+          return;
+        }
+        if (isCautionScreen) {
+          sound.playScanTone();
+          onObjectSelectedRef.current?.(
+            '>>>SYSTEM PROTOCOL: CAUTION SCREEN<<<',
+            'bienvenidos al laboratorio y gracias para probar nuestros experimentos. tienes despues de entrar a tu derecha, los experimentos que tu puedes probar sus afectividadeds. cada uno tiene su fuerza. espero que le interese.'
+          );
+          return;
+        }
         if (/pulli[-_.]?1/.test(hitName)) {
           callWateringBot('pulli-1');
           return;
         }
-        if (/pulli[-_.]?2/.test(hitName) || hitName === 'ball' || hitName.includes('ball_bot') || hitName.includes('ball bot')) {
+        if (
+          /pulli[-_.]?2/.test(hitName) ||
+          hitName === 'ball' ||
+          hitName.includes('ball_bot') ||
+          hitName.includes('ball bot')
+        ) {
           callBallBot();
           return;
         }
@@ -4526,15 +4573,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
     }
-
-    // Fallback: Control Pedestal when near it, otherwise calibrate front model at desk
-    const dx = playerPosRef.current.x - pedestalWorldPosRef.current.x;
-    const dz = playerPosRef.current.z - pedestalWorldPosRef.current.z;
-    if (Math.hypot(dx, dz) < 5.5) {
-      enterBotControlMode();
-      return;
-    }
-    startCalibrationHoldRef.current('key');
   }, [
     triggerMinotaurAction,
     triggerTrashManAction,
