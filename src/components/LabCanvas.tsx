@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { ModelItem } from '../data/models';
 import { sound } from '../utils/audio';
 import { getSharedGltfLoader, loadGlbCached } from '../utils/fastGltfLoader';
+import { computeAdaptiveFov, subscribeDprChange } from '../utils/viewport';
 import {
   resolveAndPairSpawners,
   alignObjectToWorldPosition,
@@ -350,7 +351,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const [, setSpawnerEntries] = useState<SpawnerEntry[]>([]);
   const [isPointerLocked, setIsPointerLocked] = useState<boolean>(false);
   const [activeZoneName, setActiveZoneName] = useState<string>('Arrival Corridor');
-  const [showControlsHint, setShowControlsHint] = useState<boolean>(true);
   const [isBotControlMode, setIsBotControlMode] = useState<boolean>(false);
   const [botAttackModeUi, setBotAttackModeUi] = useState<BotAttackMode>('hose');
   const [pilotUnitUi, setPilotUnitUi] = useState<RoomUnitId | null>(null);
@@ -779,8 +779,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const cautionScreenRef = useRef<CautionScreenAssembly | null>(null);
   const underConstructionSignRef = useRef<UnderConstructionSignAssembly | null>(null);
   const windowLoadingScreenRef = useRef<WindowLoadingScreenController | null>(null);
-  const cautionDismissedRef = useRef<boolean>(false);
-  const cautionDismissProgressRef = useRef<number>(0);
   const nearPedestalRef = useRef<boolean>(false);
   const savedLabPlayerPosRef = useRef<THREE.Vector3>(new THREE.Vector3(10.83, 1.0, -7.2));
   const savedLabPlayerYawRef = useRef<number>(0);
@@ -4546,11 +4544,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           return;
         }
         if (isCautionScreen) {
-          sound.playScanTone();
-          onObjectSelectedRef.current?.(
-            '>>>SYSTEM PROTOCOL: CAUTION SCREEN<<<',
-            'bienvenidos al laboratorio y gracias para probar nuestros experimentos. tienes despues de entrar a tu derecha, los experimentos que tu puedes probar sus afectividadeds. cada uno tiene su fuerza. espero que le interese.'
-          );
           return;
         }
         if (/pulli[-_.]?1/.test(hitName)) {
@@ -4756,9 +4749,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     isGroundedRef.current = true;
     playerYawRef.current = 0; // Yaw 0 looks along -Z toward the airlock door
     playerPitchRef.current = 0;
-    cautionDismissedRef.current = false;
-    cautionDismissProgressRef.current = 0;
-    cautionScreenRef.current?.setDisappearProgress(0);
+    cautionScreenRef.current?.updateDoorState(doorOpenRef.current);
 
     if (cameraRef.current) {
       if (viewModeRef.current === 'walk') {
@@ -4813,7 +4804,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     // Setup Camera
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
-    const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 250);
+    const initialAspect = height > 0 ? width / height : 16 / 9;
+    const camera = new THREE.PerspectiveCamera(
+      computeAdaptiveFov(initialAspect),
+      initialAspect,
+      0.1,
+      250
+    );
     // Initial position grounded at player-spawn with consistent elevated camera height
     camera.position.set(0.86, 0.0073 + PLAYER_EYE_HEIGHT, 39.47);
     camera.lookAt(0.86, 0.0073 + PLAYER_EYE_HEIGHT, 29.47);
@@ -4827,12 +4824,21 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     });
     let lastCanvasWidth = width;
     let lastCanvasHeight = height;
-    renderer.setSize(width, height);
-    const maxDynamicDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
+    let targetCanvasWidth = width;
+    let targetCanvasHeight = height;
+    let cameraAspectDirty = false;
+    let backbufferResizeDirty = false;
+    let backbufferSettleAtMs = 0;
+
+    renderer.domElement.style.width = '100%';
+    renderer.domElement.style.height = '100%';
+    renderer.domElement.style.display = 'block';
+    let maxDynamicDpr = isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
     const minDynamicDpr = isSoftwareGl ? 1 : 0.95;
     let currentDynamicDpr = maxDynamicDpr;
     let pendingDynamicDpr: number | null = null;
     renderer.setPixelRatio(currentDynamicDpr);
+    renderer.setSize(width, height, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.2;
@@ -5148,6 +5154,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             doorOpenRef.current = nextDoor;
             sound.playDoorServo(nextDoor);
             onSetDoorOpenRef.current?.(nextDoor);
+            cautionScreenRef.current?.updateDoorState(nextDoor);
           }
         }
       }
@@ -5396,6 +5403,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             callMinotaur();
           }
 
+          if (hitObj.userData?.isCautionScreen) {
+            return;
+          }
+
           // If clicking target dummies, trigger hit wobble
           if (lowerHit.includes('target') || lowerHit.includes('dummy')) {
             sound.playEnergySurge();
@@ -5414,6 +5425,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             doorOpenRef.current = nextDoor;
             sound.playDoorServo(nextDoor);
             onSetDoorOpenRef.current?.(nextDoor);
+            cautionScreenRef.current?.updateDoorState(nextDoor);
           }
 
           if (onObjectSelected) {
@@ -5421,11 +5433,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               onObjectSelected(
                 'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
                 "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
-              );
-            } else if (hitObj.userData?.isCautionScreen) {
-              onObjectSelected(
-                '>>>SYSTEM PROTOCOL: CAUTION SCREEN<<<',
-                'bienvenidos al laboratorio y gracias para probar nuestros experimentos. tienes despues de entrar a tu derecha, los experimentos que tu puedes probar sus afectividadeds. cada uno tiene su fuerza. espero que le interese.'
               );
             } else {
               onObjectSelected(
@@ -5681,21 +5688,58 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
 
-    // Resize Handler (ignore no-op resizes and re-render immediately so WebGL never flashes black)
-    const handleResize = () => {
-      if (!container || !camera || !renderer || isDisposed) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
+    // Two-stage smooth resize scheduler (zero synchronous setSize/render inside DOM events):
+    // - Stage 1 (next rAF): instant aspect + adaptive FOV projection update (zero GPU reallocation)
+    // - Stage 2 (pre-render): crisp backbuffer commit (120ms debounce on drag, immediate on rotation/fullscreen)
+    const RESIZE_SETTLE_DEBOUNCE_MS = 120;
+    const scheduleViewportResize = (immediate: boolean) => {
+      if (!container || isDisposed) return;
+      const w = Math.round(container.clientWidth);
+      const h = Math.round(container.clientHeight);
       if (w <= 0 || h <= 0) return;
-      if (w === lastCanvasWidth && h === lastCanvasHeight) return;
-      lastCanvasWidth = w;
-      lastCanvasHeight = h;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      renderer.render(scene, camera);
+      if (w === targetCanvasWidth && h === targetCanvasHeight && !backbufferResizeDirty) {
+        return;
+      }
+
+      const prevW = Math.max(1, lastCanvasWidth);
+      const prevH = Math.max(1, lastCanvasHeight);
+      const largeJump =
+        Math.abs(w - prevW) / prevW > 0.25 ||
+        Math.abs(h - prevH) / prevH > 0.25;
+
+      targetCanvasWidth = w;
+      targetCanvasHeight = h;
+      cameraAspectDirty = true;
+      backbufferResizeDirty = true;
+      backbufferSettleAtMs =
+        immediate || largeJump ? 0 : performance.now() + RESIZE_SETTLE_DEBOUNCE_MS;
     };
-    window.addEventListener('resize', handleResize);
+
+    const handleWindowResize = () => scheduleViewportResize(false);
+    const handleImmediateSnapResize = () => scheduleViewportResize(true);
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => scheduleViewportResize(false))
+        : null;
+    resizeObserver?.observe(container);
+
+    window.addEventListener('resize', handleWindowResize, { passive: true });
+    window.addEventListener('orientationchange', handleImmediateSnapResize, { passive: true });
+    document.addEventListener('fullscreenchange', handleImmediateSnapResize);
+    const visualVp = window.visualViewport;
+    visualVp?.addEventListener('resize', handleWindowResize, { passive: true });
+
+    const unsubscribeDpr = subscribeDprChange((newDpr) => {
+      if (isSoftwareGl || isDisposed) return;
+      const nextMax = Math.min(newDpr || 1, 1.5);
+      maxDynamicDpr = nextMax;
+      if (currentDynamicDpr > nextMax) {
+        pendingDynamicDpr = Math.round(Math.max(minDynamicDpr, nextMax) * 100) / 100;
+      } else if (nextMax > currentDynamicDpr) {
+        pendingDynamicDpr = Math.round(nextMax * 100) / 100;
+      }
+    });
 
     // Software WebGL pacing helper
     function afterDraw(cb: () => void) {
@@ -6640,26 +6684,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         particlesRef.current.geometry.attributes.position.needsUpdate = true;
       }
 
-      // Smooth Airlock Door Panel Sliding & Touch Screen state sync
+      // Smooth Airlock Door Panel Sliding & Live Display State Sync
       const targetDoorState = doorOpenRef.current ? 1 : 0;
       doorTouchScreenControllerRef.current?.updateDoorState(doorOpenRef.current);
+      cautionScreenRef.current?.updateDoorState(doorOpenRef.current);
       doorAnimStateRef.current = THREE.MathUtils.damp(doorAnimStateRef.current, targetDoorState, 4.0, delta);
       const doorT = doorAnimStateRef.current;
       const currentAnimStyle = doorAnimationStyleRef.current;
-
-      // Once the airlock door opens, permanently dismiss & fade out the arrival caution screen
-      if (doorOpenRef.current || doorT > 0.05) {
-        cautionDismissedRef.current = true;
-      }
-      if (cautionScreenRef.current) {
-        if (cautionDismissedRef.current && cautionDismissProgressRef.current < 1) {
-          cautionDismissProgressRef.current = Math.min(1, cautionDismissProgressRef.current + delta * 2.2);
-          cautionScreenRef.current.setDisappearProgress(cautionDismissProgressRef.current);
-        } else if (!cautionDismissedRef.current && cautionDismissProgressRef.current !== 0) {
-          cautionDismissProgressRef.current = 0;
-          cautionScreenRef.current.setDisappearProgress(0);
-        }
-      }
 
       doorPanelsRef.current.forEach(({ mesh, closedPos, openOffset }) => {
         let offsetX = openOffset.x;
@@ -8084,11 +8115,40 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         fb.obj.rotation.z += fb.speed * rpmFactor * delta;
       }
 
-      // Apply any queued Dynamic Resolution change BEFORE rendering so the WebGL buffer is never presented blank/black
+      // Stage 1: Instant projection & adaptive FOV update on the next frame (zero VRAM reallocation during drag)
+      if (cameraAspectDirty && targetCanvasWidth > 0 && targetCanvasHeight > 0) {
+        cameraAspectDirty = false;
+        const nextAspect = targetCanvasWidth / targetCanvasHeight;
+        const nextFov = computeAdaptiveFov(nextAspect);
+        if (
+          Math.abs(camera.aspect - nextAspect) > 1e-4 ||
+          Math.abs(camera.fov - nextFov) > 1e-3
+        ) {
+          camera.aspect = nextAspect;
+          camera.fov = nextFov;
+          camera.updateProjectionMatrix();
+        }
+      }
+
+      // Stage 2: Commit crisp WebGL backbuffer resize & DPR strictly BEFORE rendering (zero 1-frame black flashes)
+      if (backbufferResizeDirty && performance.now() >= backbufferSettleAtMs) {
+        backbufferResizeDirty = false;
+        if (
+          targetCanvasWidth > 0 &&
+          targetCanvasHeight > 0 &&
+          (targetCanvasWidth !== lastCanvasWidth || targetCanvasHeight !== lastCanvasHeight)
+        ) {
+          lastCanvasWidth = targetCanvasWidth;
+          lastCanvasHeight = targetCanvasHeight;
+          renderer.setSize(lastCanvasWidth, lastCanvasHeight, false);
+        }
+      }
+
       if (pendingDynamicDpr !== null && pendingDynamicDpr !== currentDynamicDpr) {
         currentDynamicDpr = pendingDynamicDpr;
         pendingDynamicDpr = null;
         renderer.setPixelRatio(currentDynamicDpr);
+        renderer.setSize(lastCanvasWidth, lastCanvasHeight, false);
       }
 
       renderer.render(scene, camera);
@@ -8211,7 +8271,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         fanBlades: [],
         disposables: [],
       };
-      window.removeEventListener('resize', handleResize);
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', handleWindowResize);
+      window.removeEventListener('orientationchange', handleImmediateSnapResize);
+      document.removeEventListener('fullscreenchange', handleImmediateSnapResize);
+      visualVp?.removeEventListener('resize', handleWindowResize);
+      unsubscribeDpr();
       window.removeEventListener('mousemove', handleMouseMove);
       renderer.domElement.removeEventListener('mousedown', handleCanvasMouseDown);
       window.removeEventListener('mouseup', handleCanvasMouseUp);
@@ -8404,8 +8469,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     underConstructionSignRef.current = null;
     windowLoadingScreenRef.current?.dispose();
     windowLoadingScreenRef.current = null;
-    cautionDismissedRef.current = false;
-    cautionDismissProgressRef.current = 0;
     controlPedestalObjRef.current = null;
     controlModeRef.current = 'lab';
     nearPedestalRef.current = false;
@@ -9249,6 +9312,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           cautionScreen.group.position.set(kioskX, kioskGroundY, kioskZ);
           cautionScreen.group.rotation.y = 0.28;
           root.add(cautionScreen.group);
+          cautionScreen.updateDoorState(doorOpenRef.current);
           cautionScreenRef.current = cautionScreen;
           cautionScreen.group.traverse((csObj) => {
             if (csObj instanceof THREE.Mesh) {
@@ -10461,92 +10525,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         </div>
       </div>
 
-      {/* SGX Layer 3: Interactive HUD Controls & System Alerts */}
+      {/* SGX Layer 3: System Alerts */}
       <div data-sgx-layer="3-hud-controls" className="absolute inset-0 z-30 pointer-events-none">
-        {!mobileControlsEnabled && (viewMode === 'walk' || isBotControlMode) && (
-          <div className="absolute bottom-3.5 left-3.5 pointer-events-auto flex flex-col items-start gap-2">
-            {showControlsHint && (
-              <div className="bg-neutral-950/92 border border-white/10 rounded-xl p-3 text-[11px] font-mono-code text-neutral-300 shadow-2xl w-[260px]">
-              <div className="flex items-center justify-between text-[10px] uppercase font-bold tracking-wider mb-2 pb-1.5 border-b border-white/10">
-                <span className="text-cyan-300 truncate">
-                  {isBotControlMode
-                    ? pilotUnitUi === 'minotaur'
-                      ? 'Controles · Minotaur'
-                      : pilotUnitUi === 'trash-man'
-                        ? 'Controles · Trash-Man'
-                        : pilotUnitUi === 'ball-bot'
-                          ? 'Controles · Ball Bot'
-                          : 'Controles · Watering Bot'
-                    : activeZoneName}
-                </span>
-                <span className="text-neutral-500 text-[9px] ml-2 shrink-0">
-                  {isPointerLocked ? 'LOCKED' : 'CLICK'}
-                </span>
-              </div>
-              {isBotControlMode ? (
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-neutral-400">
-                  <div>
-                    <kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">WASD</kbd>{' '}
-                    {pilotUnitUi === 'watering-bot'
-                      ? 'Volar'
-                      : pilotUnitUi === 'ball-bot'
-                        ? raceOnTrackUi
-                          ? 'Rodar'
-                          : 'Caminar'
-                        : 'Mover'}
-                  </div>
-                  <div>
-                    <kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">
-                      {pilotUnitUi === 'watering-bot' ? 'SPACE/SHF' : pilotUnitUi === 'ball-bot' ? 'SPACE' : 'SHIFT'}
-                    </kbd>{' '}
-                    {pilotUnitUi === 'watering-bot' ? 'Altura' : pilotUnitUi === 'ball-bot' ? 'Saltar' : 'Correr'}
-                  </div>
-                  <div>
-                    <kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">CLIC</kbd>{' '}
-                    {pilotUnitUi === 'minotaur'
-                      ? 'Puño'
-                      : pilotUnitUi === 'trash-man'
-                        ? 'Comer'
-                        : pilotUnitUi === 'ball-bot'
-                          ? 'Turbo'
-                          : botAttackModeUi === 'balloon'
-                            ? 'Globo'
-                            : 'Atacar'}
-                  </div>
-                  <div>
-                    <kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">CLIC DER</kbd>{' '}
-                    {pilotUnitUi === 'minotaur'
-                      ? 'Ímpetu'
-                      : pilotUnitUi === 'trash-man'
-                        ? 'Escupir'
-                        : pilotUnitUi === 'ball-bot'
-                          ? 'Teleporter'
-                          : 'Globo'}
-                  </div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">R</kbd> Reiniciar</div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">BKSP</kbd> Volver Lab</div>
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[10px] text-neutral-400">
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">WASD</kbd> Caminar</div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">SHIFT</kbd> Correr</div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">SPACE</kbd> Saltar</div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">E</kbd> Puerta / Pedestal</div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">P</kbd> Reiniciar</div>
-                  <div><kbd className="px-1 py-0.5 rounded bg-white/10 text-cyan-300 font-bold">V / H</kbd> Cámara / Panel</div>
-                </div>
-              )}
-            </div>
-          )}
-          <button
-            onClick={() => setShowControlsHint((v) => !v)}
-            className="px-2.5 py-1.5 rounded-xl bg-neutral-950/90 hover:bg-neutral-900 border border-white/10 text-neutral-300 hover:text-cyan-300 text-[11px] font-mono-code font-medium shadow-lg cursor-pointer transition-colors"
-          >
-            {showControlsHint ? 'Cerrar Controles' : '? Controles'}
-          </button>
-        </div>
-      )}
-
         {/* Load error message if any */}
         {loadError && (
           <div className="absolute top-20 left-1/2 -translate-x-1/2 pointer-events-auto bg-red-950/90 border border-red-500/40 text-red-200 px-4 py-2 rounded text-xs font-mono-code">

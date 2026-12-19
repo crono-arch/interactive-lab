@@ -19,6 +19,10 @@ import {
 } from 'lucide-react';
 import { PilotState, ViewMode } from './LabCanvas';
 import { sound } from '../utils/audio';
+import {
+  isPortraitPhoneViewport,
+  subscribeCoalescedViewport,
+} from '../utils/viewport';
 
 interface MobileControlsProps {
   enabled: boolean;
@@ -71,22 +75,17 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const unitId = pilotState.activeUnitId ?? 'watering-bot';
   const showGamepad = enabled && (isBot || viewMode === 'walk');
 
-  // Track viewport orientation for landscape ("doblado") mode guidance
+  // Track viewport orientation for landscape ("doblado") mode guidance (coalesced per rAF)
   useEffect(() => {
     const checkOrientation = () => {
-      const portrait = window.innerHeight > window.innerWidth && window.innerWidth < 820;
-      setIsPortrait(portrait);
+      const portrait = isPortraitPhoneViewport();
+      setIsPortrait((prev) => (prev === portrait ? prev : portrait));
       if (!portrait) {
-        setPortraitDismissed(false);
+        setPortraitDismissed((prev) => (prev ? false : prev));
       }
     };
     checkOrientation();
-    window.addEventListener('resize', checkOrientation);
-    window.addEventListener('orientationchange', checkOrientation);
-    return () => {
-      window.removeEventListener('resize', checkOrientation);
-      window.removeEventListener('orientationchange', checkOrientation);
-    };
+    return subscribeCoalescedViewport(checkOrientation);
   }, []);
 
   const callbacksRef = useRef({

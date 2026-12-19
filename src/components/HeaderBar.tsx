@@ -1,6 +1,6 @@
 import React from 'react';
 import { ModelItem } from '../data/models';
-import { Volume2, VolumeX, Maximize2, Cpu, Footprints, Eye, Navigation, Gamepad2, LogOut, RotateCcw, Smartphone } from 'lucide-react';
+import { Volume2, VolumeX, Maximize2, Cpu, Footprints, Eye, Navigation, Gamepad2, LogOut, RotateCcw, Smartphone, HelpCircle } from 'lucide-react';
 import { sound } from '../utils/audio';
 import { ViewMode, PilotState } from './LabCanvas';
 
@@ -20,6 +20,7 @@ interface HeaderBarProps {
   onResetDummies?: () => void;
   mobileControlsEnabled?: boolean;
   onToggleMobileControls?: () => void;
+  onOpenHelpGuide?: () => void;
 }
 
 export const HeaderBar: React.FC<HeaderBarProps> = ({
@@ -35,6 +36,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onResetDummies,
   mobileControlsEnabled = false,
   onToggleMobileControls,
+  onOpenHelpGuide,
 }) => {
   const toggleFullscreen = () => {
     sound.playClick(1000);
@@ -152,6 +154,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             >
               <Smartphone className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Móvil</span>
+            </button>
+          )}
+          {onOpenHelpGuide && (
+            <button
+              onClick={() => {
+                sound.playClick(980);
+                onOpenHelpGuide();
+              }}
+              title="Guía de controles [?]"
+              aria-label="Abrir guía de controles"
+              className="px-2 py-1 rounded-lg hover:bg-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer flex items-center gap-1 text-[11px] font-mono-code whitespace-nowrap shrink-0"
+            >
+              <HelpCircle className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="hidden sm:inline">Ayuda</span>
             </button>
           )}
           <button

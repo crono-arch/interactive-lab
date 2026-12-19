@@ -8,6 +8,18 @@ import { ObjectivesPanel, ExperimentProgress } from './components/ObjectivesPane
 import { StartupLoadingScreen, StartupLoadState } from './components/StartupLoadingScreen';
 import { MobileControls } from './components/MobileControls';
 import {
+  BotContextualHint,
+  ControlsHelpModal,
+  LabIntroCard,
+} from './components/ControlsGuide';
+import {
+  ControlsContextId,
+  ControlsOnboardingState,
+  loadOnboardingState,
+  resetOnboardingState,
+  saveOnboardingState,
+} from './data/controlsGuide';
+import {
   CERTIFIABLE_UNIT_MAP,
   CertifiableUnitId,
   LabCertificationState,
@@ -18,6 +30,11 @@ import {
   saveCertificationState,
 } from './utils/certificationProgress';
 import { sound } from './utils/audio';
+import {
+  getViewportDimensions,
+  isPortraitPhoneViewport,
+  subscribeCoalescedViewport,
+} from './utils/viewport';
 
 function detectMobileDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -29,7 +46,8 @@ function detectMobileDevice(): boolean {
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (isMobileUa) return true;
   if (Boolean(window.matchMedia?.('(pointer: coarse)').matches)) return true;
-  return navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) <= 900;
+  const { width, height } = getViewportDimensions();
+  return navigator.maxTouchPoints > 0 && Math.min(width, height) <= 900;
 }
 
 export const App: React.FC = () => {
@@ -122,6 +140,13 @@ export const App: React.FC = () => {
   const [isMobileDevice, setIsMobileDevice] = useState<boolean>(() => detectMobileDevice());
   const manualMobileOverrideRef = useRef<boolean | null>(null);
   const [objectivesOpen, setObjectivesOpen] = useState<boolean>(true);
+  const [onboardingState, setOnboardingState] = useState<ControlsOnboardingState>(() =>
+    loadOnboardingState()
+  );
+  const [labIntroVisible, setLabIntroVisible] = useState<boolean>(false);
+  const [activeBotHintUnit, setActiveBotHintUnit] = useState<CertifiableUnitId | null>(null);
+  const [helpGuideOpen, setHelpGuideOpen] = useState<boolean>(false);
+  const botHintTimerRef = useRef<number | null>(null);
 
   const handleToggleMobileControls = useCallback(() => {
     sound.playClick(1000);
@@ -132,27 +157,28 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  // Automatically adapt controls when device type or touch input changes (unless manually overridden)
+  // Automatically adapt controls when device type or touch input changes (coalesced per rAF, unless manually overridden)
   useEffect(() => {
     const syncDevice = () => {
       if (manualMobileOverrideRef.current !== null) return;
-      setIsMobileDevice(detectMobileDevice());
+      const next = detectMobileDevice();
+      setIsMobileDevice((prev) => (prev === next ? prev : next));
     };
 
     const coarseMq = window.matchMedia?.('(pointer: coarse)');
     const handlePointerDown = (e: PointerEvent) => {
       if (manualMobileOverrideRef.current !== null) return;
       if (e.pointerType === 'touch') {
-        setIsMobileDevice(true);
+        setIsMobileDevice((prev) => (prev ? prev : true));
       }
     };
 
     coarseMq?.addEventListener?.('change', syncDevice);
-    window.addEventListener('resize', syncDevice);
+    const unsubscribeViewport = subscribeCoalescedViewport(syncDevice);
     window.addEventListener('pointerdown', handlePointerDown, { passive: true });
     return () => {
       coarseMq?.removeEventListener?.('change', syncDevice);
-      window.removeEventListener('resize', syncDevice);
+      unsubscribeViewport();
       window.removeEventListener('pointerdown', handlePointerDown);
     };
   }, []);
@@ -172,6 +198,129 @@ export const App: React.FC = () => {
   useEffect(() => {
     saveCertificationState(certificationState);
   }, [certificationState]);
+
+  useEffect(() => {
+    saveOnboardingState(onboardingState);
+  }, [onboardingState]);
+
+  // Show the brief first-time lab onboarding card once after 3D startup is ready (and after portrait rotation on mobile)
+  useEffect(() => {
+    if (!startupLoadState.ready || onboardingState.labIntroSeen || helpGuideOpen) {
+      return;
+    }
+    if (pilotState.controlMode === 'bot') return;
+
+    let timer: number | null = null;
+    const scheduleIfReady = () => {
+      const isPortraitPhone = isMobileDevice && isPortraitPhoneViewport();
+      if (isPortraitPhone) {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
+      if (timer === null) {
+        timer = window.setTimeout(() => {
+          setLabIntroVisible(true);
+        }, 350);
+      }
+    };
+
+    scheduleIfReady();
+    const unsubscribeViewport = subscribeCoalescedViewport(scheduleIfReady);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unsubscribeViewport();
+    };
+  }, [
+    startupLoadState.ready,
+    onboardingState.labIntroSeen,
+    helpGuideOpen,
+    pilotState.controlMode,
+    isMobileDevice,
+  ]);
+
+  const handleDismissLabIntro = useCallback(() => {
+    setLabIntroVisible(false);
+    setOnboardingState((prev) =>
+      prev.labIntroSeen ? prev : { ...prev, labIntroSeen: true }
+    );
+  }, []);
+
+  const handleDismissBotHint = useCallback(() => {
+    if (botHintTimerRef.current !== null) {
+      window.clearTimeout(botHintTimerRef.current);
+      botHintTimerRef.current = null;
+    }
+    setActiveBotHintUnit((current) => {
+      if (current) {
+        setOnboardingState((prev) =>
+          prev.seenBots[current]
+            ? prev
+            : { ...prev, seenBots: { ...prev.seenBots, [current]: true } }
+        );
+      }
+      return null;
+    });
+  }, []);
+
+  // Trigger non-blocking live contextual hint the first time each bot is piloted
+  useEffect(() => {
+    if (pilotState.controlMode !== 'bot') {
+      if (botHintTimerRef.current !== null) {
+        window.clearTimeout(botHintTimerRef.current);
+        botHintTimerRef.current = null;
+      }
+      setActiveBotHintUnit(null);
+      return;
+    }
+
+    if (!isCertifiableUnitId(pilotState.activeUnitId)) return;
+    const unitId = pilotState.activeUnitId;
+
+    // Close lab intro card if user jumped straight into piloting
+    setLabIntroVisible(false);
+
+    if (onboardingState.seenBots[unitId]) {
+      setActiveBotHintUnit(null);
+      return;
+    }
+
+    setActiveBotHintUnit(unitId);
+    if (botHintTimerRef.current !== null) {
+      window.clearTimeout(botHintTimerRef.current);
+    }
+    botHintTimerRef.current = window.setTimeout(() => {
+      botHintTimerRef.current = null;
+      setActiveBotHintUnit(null);
+      setOnboardingState((prev) =>
+        prev.seenBots[unitId]
+          ? prev
+          : { ...prev, seenBots: { ...prev.seenBots, [unitId]: true } }
+      );
+    }, 8000);
+
+    return () => {
+      if (botHintTimerRef.current !== null) {
+        window.clearTimeout(botHintTimerRef.current);
+        botHintTimerRef.current = null;
+      }
+    };
+  }, [pilotState.controlMode, pilotState.activeUnitId, onboardingState.seenBots]);
+
+  const handleOpenHelpGuide = useCallback(() => {
+    if (document.pointerLockElement && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+    setLabIntroVisible(false);
+    setHelpGuideOpen(true);
+  }, []);
+
+  const handleResetOnboarding = useCallback(() => {
+    const fresh = resetOnboardingState();
+    setOnboardingState(fresh);
+  }, []);
 
   const handleUnitCalibrated = useCallback((unitId: CertifiableUnitId) => {
     setCertificationState((prev) => {
@@ -331,6 +480,17 @@ export const App: React.FC = () => {
       if (!startupReadyRef.current) return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
 
+      if (e.key === '?') {
+        e.preventDefault();
+        if (document.pointerLockElement && document.exitPointerLock) {
+          document.exitPointerLock();
+        }
+        sound.playClick(980);
+        setLabIntroVisible(false);
+        setHelpGuideOpen((prev) => !prev);
+        return;
+      }
+
       if (pilotModeRef.current === 'bot') {
         if (e.key === 'm' || e.key === 'M') {
           handleToggleAudio();
@@ -411,7 +571,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="relative w-screen h-screen bg-neutral-950 overflow-hidden font-sans select-none">
+    <div className="relative w-full h-dvh bg-neutral-950 overflow-hidden font-sans select-none">
       {/* Top Header Information & Actions */}
       <HeaderBar
         currentModel={currentModel}
@@ -432,6 +592,7 @@ export const App: React.FC = () => {
         onResetDummies={() => railControllerRef.current?.resetTargetDummies()}
         mobileControlsEnabled={isMobileDevice}
         onToggleMobileControls={handleToggleMobileControls}
+        onOpenHelpGuide={handleOpenHelpGuide}
       />
 
       {/* Main 3D WebGL Canvas */}
@@ -556,6 +717,34 @@ export const App: React.FC = () => {
         onEnterBotControl={() => railControllerRef.current?.enterBotControlMode()}
         onExitBotControl={() => railControllerRef.current?.exitBotControlMode()}
         onReturnToLab={handleRespawnAtSpawn}
+      />
+
+      {/* First-Time Brief Lab Onboarding Card (auto-shown once) */}
+      <LabIntroCard
+        visible={labIntroVisible && startupLoadState.ready && !helpGuideOpen}
+        isMobile={isMobileDevice}
+        onDismiss={handleDismissLabIntro}
+        onOpenFullGuide={handleOpenHelpGuide}
+      />
+
+      {/* Live Contextual Bot Hint Banner (non-blocking, auto-shown first time piloting each bot) */}
+      <BotContextualHint
+        unitId={!helpGuideOpen ? activeBotHintUnit : null}
+        isMobile={isMobileDevice}
+        onDismiss={handleDismissBotHint}
+      />
+
+      {/* Full Controls Guide Modal (opened from top-bar Help button or '?') */}
+      <ControlsHelpModal
+        isOpen={helpGuideOpen}
+        initialContext={
+          (pilotState.controlMode === 'bot' && isCertifiableUnitId(pilotState.activeUnitId)
+            ? pilotState.activeUnitId
+            : 'lab') as ControlsContextId
+        }
+        isMobile={isMobileDevice}
+        onClose={() => setHelpGuideOpen(false)}
+        onResetOnboarding={handleResetOnboarding}
       />
 
       {/* Technical Specifications Modal */}

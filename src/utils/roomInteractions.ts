@@ -2816,14 +2816,11 @@ export function prepareTrashCollectionRoom(
   });
   ownedMaterials.push(chuteRampMat);
 
-  const scrapHoleMat = new THREE.MeshStandardMaterial({
+  const scrapHoleMat = new THREE.MeshBasicMaterial({
     name: 'ScrapHoleDisposalMat',
-    color: new THREE.Color('#1c1917'),
-    emissive: new THREE.Color('#f59e0b'),
-    emissiveIntensity: 0.9,
-    roughness: 0.35,
-    metalness: 0.4,
+    color: new THREE.Color('#000000'),
     side: THREE.DoubleSide,
+    toneMapped: false,
   });
   ownedMaterials.push(scrapHoleMat);
 
@@ -2908,6 +2905,8 @@ export function prepareTrashCollectionRoom(
 
   let trashScoreboardObj: THREE.Object3D | null = null;
   let trashScoreboardScreen: THREE.Mesh | null = null;
+  let trashChuteObj: THREE.Object3D | null = null;
+  let trashChuteHoleMesh: THREE.Mesh | null = null;
   let lastTrashSbSig = '';
 
   const trashChuteMeshes: THREE.Object3D[] = [];
@@ -3007,6 +3006,7 @@ export function prepareTrashCollectionRoom(
     } else if (lower.includes('trash chute') || lower.includes('trash_chute') || lower.includes('chute')) {
       obj.material = hopperMat;
       obj.userData.isTrashChute = true;
+      trashChuteObj = obj;
       trashChuteMeshes.push(obj);
       staticRoomMeshes.push(obj);
     } else if (compact === 'trashscoreboard' || (lower.includes('trash') && lower.includes('scoreboard')) || lower.includes('scoreboard')) {
@@ -3018,6 +3018,39 @@ export function prepareTrashCollectionRoom(
       staticRoomMeshes.push(obj);
     }
   });
+
+  // Mount pure-black interior void cap inside the ceiling "trash chute" throat
+  if (trashChuteObj) {
+    roomRoot.updateMatrixWorld(true);
+    const chuteBox = new THREE.Box3().setFromObject(trashChuteObj);
+    if (!chuteBox.isEmpty()) {
+      const chuteCenter = new THREE.Vector3();
+      const chuteSize = new THREE.Vector3();
+      chuteBox.getCenter(chuteCenter);
+      chuteBox.getSize(chuteSize);
+      const holeW = Math.max(1.2, chuteSize.x * 0.78);
+      const holeD = Math.max(1.2, chuteSize.z * 0.78);
+      const chuteHoleGeo = new THREE.PlaneGeometry(holeW, holeD);
+      chuteHoleGeo.rotateX(Math.PI / 2);
+      ownedGeometries.push(chuteHoleGeo);
+      const chuteHoleMesh = new THREE.Mesh(chuteHoleGeo, scrapHoleMat);
+      chuteHoleMesh.name = 'trash_chute_hole';
+      const holeWorldPos = new THREE.Vector3(
+        chuteCenter.x,
+        Math.min(ceilingY - 0.22, chuteBox.max.y - 0.92),
+        chuteCenter.z
+      );
+      roomRoot.worldToLocal(holeWorldPos);
+      chuteHoleMesh.position.copy(holeWorldPos);
+      chuteHoleMesh.castShadow = false;
+      chuteHoleMesh.receiveShadow = false;
+      chuteHoleMesh.userData.isTrashChute = true;
+      chuteHoleMesh.matrixAutoUpdate = false;
+      chuteHoleMesh.updateMatrix();
+      roomRoot.add(chuteHoleMesh);
+      trashChuteHoleMesh = chuteHoleMesh;
+    }
+  }
 
   // Mount illuminated screen onto "trash scoreboard" facing +X into the recycling bay
   if (trashScoreboardObj) {
@@ -3378,9 +3411,9 @@ export function prepareTrashCollectionRoom(
     });
   }
 
-  // World position & dynamic pulse state for the shared scene-level room lights (zero PointLight churn)
+  // World position & intensity state for the shared scene-level room lights (kept dark at the black scrap hole)
   const holeLightPos = new THREE.Vector3(scrapHoleCenter.x, scrapHoleCenter.y + 0.55, scrapHoleCenter.z + 2.3);
-  let holeLightIntensity = 17;
+  let holeLightIntensity = 0;
 
   // Diegetic 3D Gameplay Helpers (zero HUD clutter, zero runtime allocations):
   // 1) Proximity floor ring highlighting the nearest edible trash item within reach
@@ -3921,9 +3954,7 @@ export function prepareTrashCollectionRoom(
       chuteDispenseFlash = Math.max(0, chuteDispenseFlash - delta * 2.5);
     }
 
-    const pulseSin = Math.sin(elapsedTime * 3.5);
-    scrapHoleMat.emissiveIntensity = 0.85 + pulseSin * 0.18 + scrapHoleFlash * 2.1;
-    holeLightIntensity = 17 + pulseSin * 3 + scrapHoleFlash * 32;
+    holeLightIntensity = 0;
     hopperMat.emissiveIntensity = 0.12 + chuteDispenseFlash * 1.1;
 
     const localFloorY = floorY - roomOriginWorld.y;
@@ -4144,6 +4175,9 @@ export function prepareTrashCollectionRoom(
     roomRoot.remove(edibleRingMesh);
     if (trashScoreboardScreen && trashScoreboardScreen.parent) {
       trashScoreboardScreen.parent.remove(trashScoreboardScreen);
+    }
+    if (trashChuteHoleMesh && trashChuteHoleMesh.parent) {
+      trashChuteHoleMesh.parent.remove(trashChuteHoleMesh);
     }
     ownedMaterials.forEach((m) => m.dispose());
     ownedTextures.forEach((t) => t.dispose());
