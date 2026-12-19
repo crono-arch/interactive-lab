@@ -798,3 +798,156 @@ export function createRailCertifiedHalos(): RailCertifiedHalosRig {
     dispose,
   };
 }
+
+// ============================================================================
+// 5. DESK GUIDE ARROWS (Entrance -> Experiment Desk Floor Arrows + Floating Marker)
+// ============================================================================
+
+export interface DeskGuideArrowsRig {
+  group: THREE.Group;
+  update: (params: {
+    highlight: boolean;
+    elapsedTime: number;
+    delta: number;
+  }) => void;
+  dispose: () => void;
+}
+
+export function createDeskGuideArrows(
+  entryAnchor: THREE.Vector3,
+  deskFloorAnchor: THREE.Vector3,
+  deskTopAnchor: THREE.Vector3,
+  floorY: number
+): DeskGuideArrowsRig {
+  const group = new THREE.Group();
+  group.name = 'desk_guide_arrows';
+
+  const start = new THREE.Vector3(entryAnchor.x, floorY + 0.045, entryAnchor.z);
+  const end = new THREE.Vector3(deskFloorAnchor.x, floorY + 0.045, deskFloorAnchor.z);
+  const mid = new THREE.Vector3(
+    (start.x + end.x) * 0.5 - 1.5,
+    floorY + 0.045,
+    (start.z + end.z) * 0.5 - 0.8
+  );
+  const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+
+  // Bold directional floor arrow silhouette: tip at y = -0.44 so rotateX(-PI/2) maps tip to +Z (forward) and normal to +Y (up)
+  const arrowShape = new THREE.Shape();
+  arrowShape.moveTo(0, -0.46);
+  arrowShape.lineTo(0.42, -0.02);
+  arrowShape.lineTo(0.24, 0.06);
+  arrowShape.lineTo(0.14, -0.05);
+  arrowShape.lineTo(0.14, 0.34);
+  arrowShape.lineTo(-0.14, 0.34);
+  arrowShape.lineTo(-0.14, -0.05);
+  arrowShape.lineTo(-0.24, 0.06);
+  arrowShape.lineTo(-0.42, -0.02);
+  arrowShape.closePath();
+
+  const arrowGeo = new THREE.ShapeGeometry(arrowShape);
+  arrowGeo.rotateX(-Math.PI / 2);
+
+  const arrowCount = 13;
+  const arrows: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; u: number }> = [];
+  const tangent = new THREE.Vector3();
+
+  for (let i = 0; i < arrowCount; i++) {
+    const u = (i + 0.4) / arrowCount;
+    const pt = curve.getPoint(u);
+    curve.getTangent(u, tangent);
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.1,
+      roughness: 0.25,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const mesh = new THREE.Mesh(arrowGeo, mat);
+    mesh.position.set(pt.x, floorY + 0.045, pt.z);
+    mesh.rotation.y = Math.atan2(tangent.x, tangent.z);
+    group.add(mesh);
+    arrows.push({ mesh, mat, u });
+  }
+
+  // Hovering downward double-chevron beacon above the experiment desk so the player spots it at eye level
+  const deskBeaconGroup = new THREE.Group();
+  deskBeaconGroup.position.set(deskTopAnchor.x - 0.45, deskTopAnchor.y + 1.55, deskTopAnchor.z);
+  deskBeaconGroup.rotation.y = -Math.PI / 2; // Face -X toward the open lab hall
+  group.add(deskBeaconGroup);
+
+  const downChevShape = new THREE.Shape();
+  downChevShape.moveTo(0, -0.32);
+  downChevShape.lineTo(0.42, 0.14);
+  downChevShape.lineTo(0.28, 0.26);
+  downChevShape.lineTo(0, -0.05);
+  downChevShape.lineTo(-0.28, 0.26);
+  downChevShape.lineTo(-0.42, 0.14);
+  downChevShape.closePath();
+
+  const downChevGeo = new THREE.ShapeGeometry(downChevShape);
+  const beaconChevs: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; baseY: number; idx: number }> = [];
+  for (let i = 0; i < 2; i++) {
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 1.3,
+      roughness: 0.2,
+      metalness: 0.2,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(downChevGeo, mat);
+    const baseY = i * 0.42;
+    mesh.position.set(0, baseY, 0);
+    deskBeaconGroup.add(mesh);
+    beaconChevs.push({ mesh, mat, baseY, idx: i });
+  }
+
+  let highlightBlend = 1;
+
+  const update: DeskGuideArrowsRig['update'] = ({ highlight, elapsedTime, delta }) => {
+    highlightBlend = THREE.MathUtils.damp(highlightBlend, highlight ? 1 : 0.22, 5.0, delta);
+
+    for (let i = 0; i < arrowCount; i++) {
+      const a = arrows[i];
+      // Luminous wave flowing from lab entrance (u=0) straight to desk (u=1)
+      const wavePhase = (a.u * 2.6 - elapsedTime * 1.65) * Math.PI * 2;
+      const wave = 0.5 + 0.5 * Math.sin(wavePhase);
+      a.mat.color.copy(_cyanColor).lerp(_whiteHot, wave * 0.35 * highlightBlend);
+      a.mat.emissive.copy(_cyanColor);
+      a.mat.emissiveIntensity = (0.35 + wave * 1.45) * highlightBlend;
+      a.mat.opacity = Math.min(0.95, (0.28 + wave * 0.65) * highlightBlend);
+      const s = 0.94 + wave * 0.16 * highlightBlend;
+      a.mesh.scale.set(s, 1, s);
+    }
+
+    const bob = Math.sin(elapsedTime * 3.0) * 0.14;
+    deskBeaconGroup.position.y = deskTopAnchor.y + 1.55 + bob;
+    for (let i = 0; i < beaconChevs.length; i++) {
+      const bc = beaconChevs[i];
+      const pulse = 0.5 + 0.5 * Math.sin(elapsedTime * 4.2 - bc.idx * 1.1);
+      bc.mat.emissiveIntensity = (0.45 + pulse * 1.35) * highlightBlend;
+      bc.mat.opacity = Math.min(0.95, (0.22 + pulse * 0.7) * highlightBlend);
+    }
+  };
+
+  const dispose = () => {
+    if (group.parent) group.parent.remove(group);
+    disposeObject3D(group);
+  };
+
+  return {
+    group,
+    update,
+    dispose,
+  };
+}

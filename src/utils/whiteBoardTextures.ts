@@ -170,7 +170,7 @@ function createWhiteBoardCanvasTexture(): THREE.CanvasTexture {
 
   ctx.fillStyle = '#1e293b';
   const missionText =
-    "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador.";
+    "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador.";
   let missionFontSize = 26;
   ctx.font = `600 ${missionFontSize}px "Rajdhani", -apple-system, sans-serif`;
   let missionLines = wrapTextLines(ctx, missionText, innerW - 92);
@@ -179,7 +179,12 @@ function createWhiteBoardCanvasTexture(): THREE.CanvasTexture {
     ctx.font = `600 ${missionFontSize}px "Rajdhani", -apple-system, sans-serif`;
     missionLines = wrapTextLines(ctx, missionText, innerW - 92);
   }
-  const missionLineHeight = missionLines.length > 4 ? 32 : 37;
+  if (missionLines.length > 5) {
+    missionFontSize = 22;
+    ctx.font = `600 ${missionFontSize}px "Rajdhani", -apple-system, sans-serif`;
+    missionLines = wrapTextLines(ctx, missionText, innerW - 92);
+  }
+  const missionLineHeight = missionLines.length > 5 ? 28 : missionLines.length > 4 ? 32 : 37;
   missionLines.forEach((line, i) => {
     ctx.fillText(line, pad + 60, card1Y + 80 + i * missionLineHeight);
   });

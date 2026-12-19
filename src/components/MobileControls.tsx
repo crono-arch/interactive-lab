@@ -8,6 +8,8 @@ import {
   Focus,
   Gamepad2,
   Hand,
+  LogOut,
+  Navigation,
   RefreshCw,
   RotateCw,
   Smartphone,
@@ -30,6 +32,8 @@ interface MobileControlsProps {
   onSecondary: () => void;
   onContextAction: () => void;
   onEnterBotControl: () => void;
+  onExitBotControl: () => void;
+  onReturnToLab: () => void;
 }
 
 const STICK_MAX_RADIUS = 38;
@@ -48,6 +52,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onSecondary,
   onContextAction,
   onEnterBotControl,
+  onExitBotControl,
+  onReturnToLab,
 }) => {
   const [isPortrait, setIsPortrait] = useState<boolean>(false);
   const [portraitDismissed, setPortraitDismissed] = useState<boolean>(false);
@@ -428,19 +434,46 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         >
           {/* LEFT THUMB ZONE: Analog Movement Joystick */}
           <div className="absolute bottom-3.5 left-4 flex flex-col items-start gap-2 pointer-events-auto">
-            {!isBot && (
+            {isBot ? (
               <button
                 type="button"
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   sound.playClick(950);
-                  onSecondary();
+                  onExitBotControl();
                 }}
-                className="min-h-[40px] px-3 rounded-xl bg-neutral-950/75 active:scale-95 border border-white/15 text-neutral-200 font-mono-code text-[11px] font-semibold flex items-center gap-1.5 shadow-lg touch-none transition-transform"
+                className="min-h-[38px] px-3 rounded-xl bg-amber-600/90 active:scale-95 border border-amber-300/70 text-white font-mono-code text-[11px] font-bold flex items-center gap-1.5 shadow-lg touch-none transition-transform whitespace-nowrap"
               >
-                <Focus className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Mesa</span>
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Volver al Lab</span>
               </button>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    sound.playClick(950);
+                    onSecondary();
+                  }}
+                  className="min-h-[38px] px-2.5 rounded-xl bg-neutral-950/80 active:scale-95 border border-white/15 text-neutral-200 font-mono-code text-[11px] font-semibold flex items-center gap-1.5 shadow-lg touch-none transition-transform whitespace-nowrap"
+                >
+                  <Focus className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Mesa</span>
+                </button>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    sound.playClick(950);
+                    onReturnToLab();
+                  }}
+                  className="min-h-[38px] px-2.5 rounded-xl bg-neutral-950/80 active:scale-95 border border-cyan-400/35 text-cyan-200 font-mono-code text-[11px] font-semibold flex items-center gap-1.5 shadow-lg touch-none transition-transform whitespace-nowrap"
+                >
+                  <Navigation className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Volver al Lab</span>
+                </button>
+              </div>
             )}
 
             <div

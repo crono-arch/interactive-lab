@@ -554,6 +554,8 @@ export const App: React.FC = () => {
         onSecondary={() => railControllerRef.current?.triggerMobileSecondary()}
         onContextAction={() => railControllerRef.current?.triggerMobileContextAction()}
         onEnterBotControl={() => railControllerRef.current?.enterBotControlMode()}
+        onExitBotControl={() => railControllerRef.current?.exitBotControlMode()}
+        onReturnToLab={handleRespawnAtSpawn}
       />
 
       {/* Technical Specifications Modal */}

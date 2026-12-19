@@ -90,55 +90,55 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <button
               onClick={onExitBotControl}
               title="Volver al laboratorio [Backspace]"
-              className="px-3 py-1.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 border border-amber-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-mono-code font-semibold shadow-lg"
+              className="px-2.5 py-1.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 border border-amber-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-lg whitespace-nowrap"
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
               <span>Volver al Lab</span>
             </button>
           </>
         ) : (
-          pilotState?.canUsePedestal &&
-          onEnterBotControl && (
+          <>
+            {pilotState?.canUsePedestal && onEnterBotControl && (
+              <button
+                onClick={onEnterBotControl}
+                title="Pilotar modelo desde el Control Pedestal [E]"
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-md whitespace-nowrap"
+              >
+                <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Pedestal [E]</span>
+              </button>
+            )}
             <button
-              onClick={onEnterBotControl}
-              title="Pilotar modelo desde el Control Pedestal [E]"
-              className="px-2.5 py-1.5 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 border border-emerald-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-mono-code font-semibold shadow-md"
+              onClick={onRespawnAtSpawn}
+              title="Volver al laboratorio [P]"
+              className="px-2.5 py-1.5 rounded-xl bg-neutral-950/85 hover:bg-neutral-900 border border-cyan-400/35 text-cyan-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-lg whitespace-nowrap"
             >
-              <Gamepad2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Pedestal [E]</span>
+              <Navigation className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span>Volver al Lab</span>
             </button>
-          )
+          </>
         )}
 
         {/* Compact Utility Cluster */}
         <div className="flex items-center gap-1 bg-neutral-950/85 border border-white/10 rounded-xl p-1 shadow-lg">
           {pilotState?.controlMode !== 'bot' && (
-            <>
-              <button
-                onClick={onToggleViewMode}
-                title={viewMode === 'walk' ? 'Cambiar a cámara libre [V]' : 'Cambiar a primera persona [V]'}
-                className="px-2 py-1 rounded-lg hover:bg-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code"
-              >
-                {viewMode === 'walk' ? (
-                  <>
-                    <Footprints className="w-3.5 h-3.5 text-cyan-400" />
-                    <span className="hidden sm:inline">Walk</span>
-                  </>
-                ) : (
-                  <>
-                    <Eye className="w-3.5 h-3.5 text-cyan-400" />
-                    <span className="hidden sm:inline">Orbit</span>
-                  </>
-                )}
-              </button>
-              <button
-                onClick={onRespawnAtSpawn}
-                title="Volver al inicio [P]"
-                className="p-1.5 rounded-lg hover:bg-white/10 text-neutral-300 hover:text-cyan-300 transition-colors cursor-pointer"
-              >
-                <Navigation className="w-3.5 h-3.5" />
-              </button>
-            </>
+            <button
+              onClick={onToggleViewMode}
+              title={viewMode === 'walk' ? 'Cambiar a cámara libre [V]' : 'Cambiar a primera persona [V]'}
+              className="px-2 py-1 rounded-lg hover:bg-white/10 text-neutral-200 hover:text-cyan-300 transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code"
+            >
+              {viewMode === 'walk' ? (
+                <>
+                  <Footprints className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">Walk</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">Orbit</span>
+                </>
+              )}
+            </button>
           )}
           {onToggleMobileControls && (
             <button

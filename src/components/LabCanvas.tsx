@@ -36,6 +36,8 @@ import {
   CertificationTrophyRackRig,
   createRailCertifiedHalos,
   RailCertifiedHalosRig,
+  createDeskGuideArrows,
+  DeskGuideArrowsRig,
 } from '../utils/labGamification3D';
 import type { DataSlateScreenController } from '../utils/dataSlateTextures';
 import { buildBallBotQuadrupedRig, BallBotQuadrupedRig } from '../utils/ballBotQuadruped';
@@ -584,6 +586,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const selectButtonRigRef = useRef<DeskSelectButtonRig | null>(null);
   const deskCalibrationRigRef = useRef<DeskCalibrationRig | null>(null);
   const floorConduitRigRef = useRef<FloorEnergyConduitRig | null>(null);
+  const deskGuideArrowsRigRef = useRef<DeskGuideArrowsRig | null>(null);
   const trophyRackRigRef = useRef<CertificationTrophyRackRig | null>(null);
   const railCertifiedHalosRef = useRef<RailCertifiedHalosRig | null>(null);
   const calibrationHoldActiveRef = useRef<boolean>(false);
@@ -3120,7 +3123,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         sound.playClick(1300);
         onObjectSelectedRef.current?.(
           'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
-          "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
+          "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
         );
       }
     },
@@ -4538,7 +4541,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           sound.playScanTone();
           onObjectSelectedRef.current?.(
             'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
-            "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
+            "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
           );
           return;
         }
@@ -5417,7 +5420,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             if (hitObj.userData?.isWhiteBoard || lowerHit.includes('white board')) {
               onObjectSelected(
                 'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
-                "Soy Luis O'Neill. Resuelvo el colapso de rendimiento en los motores gráficos mediante los pilares Spark y System. En un laboratorio interactivo donde el usuario se convierte en el sujeto de pruebas para validar el rendimiento de los assets 3D a través de juegos ligeros que corren en cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
+                "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
               );
             } else if (hitObj.userData?.isCautionScreen) {
               onObjectSelected(
@@ -5754,9 +5757,38 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     timer.connect(document);
     let perfFrameCount = 0;
     let perfLastSampleMs = performance.now();
+    let polyRecalcTick = 0;
     let drsLowFpsStreak = 0;
     let drsHighFpsStreak = 0;
     let lastDrsChangeMs = 0;
+
+    // Count ALL visible polygons across the entire 3D scene regardless of camera look direction (360°)
+    const countVisibleScenePolys = (root: THREE.Object3D): number => {
+      let total = 0;
+      root.traverseVisible((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const geom = obj.geometry;
+          if (!geom) return;
+          const rawCount = geom.index
+            ? geom.index.count
+            : geom.attributes.position
+              ? geom.attributes.position.count
+              : 0;
+          if (rawCount <= 0) return;
+          const drawCount =
+            Number.isFinite(geom.drawRange.count) && geom.drawRange.count < rawCount
+              ? Math.max(0, geom.drawRange.count)
+              : rawCount;
+          const tris = drawCount / 3;
+          if (obj instanceof THREE.InstancedMesh) {
+            total += tris * obj.count;
+          } else {
+            total += tris;
+          }
+        }
+      });
+      return Math.round(total);
+    };
 
     function tick() {
       if (isDisposed) return;
@@ -7114,6 +7146,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           });
         }
 
+        if (deskGuideArrowsRigRef.current) {
+          deskGuideArrowsRigRef.current.update({
+            highlight: !selectedTargetIdRef.current && controlModeRef.current === 'lab',
+            elapsedTime,
+            delta,
+          });
+        }
+
         if (trophyRackRigRef.current) {
           trophyRackRigRef.current.update(certState, elapsedTime, delta);
         }
@@ -8053,13 +8093,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
       renderer.render(scene, camera);
 
-      // Zero-re-render live FPS & rendered polygon HUD update (~4 Hz)
+      // Zero-re-render live FPS (~4 Hz) & view-independent total scene polygon count (~1 Hz)
       perfFrameCount += 1;
       const perfNow = performance.now();
       const perfElapsedMs = perfNow - perfLastSampleMs;
       if (perfElapsedMs >= 250) {
         const fps = Math.round((perfFrameCount * 1000) / perfElapsedMs);
-        const renderedTris = renderer.info.render.triangles;
         if (fpsValueRef.current) {
           fpsValueRef.current.textContent = `${fps}`;
           fpsValueRef.current.className =
@@ -8069,9 +8108,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 ? 'font-bold tabular-nums text-amber-400'
                 : 'font-bold tabular-nums text-red-400';
         }
-        if (polyValueRef.current) {
-          polyValueRef.current.textContent = renderedTris.toLocaleString('en-US');
+        if (polyValueRef.current && polyRecalcTick % 4 === 0) {
+          const totalScenePolys = countVisibleScenePolys(scene);
+          polyValueRef.current.textContent = totalScenePolys.toLocaleString('en-US');
         }
+        polyRecalcTick += 1;
 
         // Smooth automatic Dynamic Resolution Scaling (DRS) targeting 60 FPS with hysteresis & cooldown
         // Queues DPR updates for the next frame before render() to avoid clearing the active drawing buffer
@@ -8155,6 +8196,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       deskCalibrationRigRef.current = null;
       floorConduitRigRef.current?.dispose();
       floorConduitRigRef.current = null;
+      deskGuideArrowsRigRef.current?.dispose();
+      deskGuideArrowsRigRef.current = null;
       trophyRackRigRef.current?.dispose();
       trophyRackRigRef.current = null;
       railCertifiedHalosRef.current?.dispose();
@@ -8338,6 +8381,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     deskCalibrationRigRef.current = null;
     floorConduitRigRef.current?.dispose();
     floorConduitRigRef.current = null;
+    deskGuideArrowsRigRef.current?.dispose();
+    deskGuideArrowsRigRef.current = null;
     trophyRackRigRef.current?.dispose();
     trophyRackRigRef.current = null;
     railCertifiedHalosRef.current?.dispose();
@@ -9682,6 +9727,18 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         root.add(conduitRig.group);
         floorConduitRigRef.current = conduitRig;
 
+        // Mount Animated Floor & Hovering Arrows guiding from lab entrance straight to the experiment desk
+        const entryGuideAnchor = new THREE.Vector3(2.1, floorY, 8.8);
+        const deskFrontGuideAnchor = new THREE.Vector3(btnX - 2.45, floorY, btnZ);
+        const deskGuideRig = createDeskGuideArrows(
+          entryGuideAnchor,
+          deskFrontGuideAnchor,
+          btnWorldPos,
+          floorY
+        );
+        root.add(deskGuideRig.group);
+        deskGuideArrowsRigRef.current = deskGuideRig;
+
         // Attach floating golden certification halos to the 4 testable rail carriers
         const railHalos = createRailCertifiedHalos();
         railObjectsRef.current.forEach((item) => {
@@ -9734,6 +9791,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
         if (floorConduitRigRef.current) {
           excludedCollisionRoots.add(floorConduitRigRef.current.group);
+        }
+        if (deskGuideArrowsRigRef.current) {
+          excludedCollisionRoots.add(deskGuideArrowsRigRef.current.group);
         }
         if (trophyRackRigRef.current) {
           excludedCollisionRoots.add(trophyRackRigRef.current.group);

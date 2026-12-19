@@ -386,14 +386,14 @@ export function createWindowLoadingScreenController(
     ctx.font = '800 30px "JetBrains Mono", monospace';
     const titleText = isLoading
       ? `CARGANDO ${(roomLabel || 'CUARTO DE PRUEBAS').toUpperCase()}...`
-      : 'LOADING TESTING BAY...';
+      : 'SELECCIONA UN EXPERIMENTO';
     ctx.fillText(titleText, centerX, ringY + outerR + 42);
 
     ctx.fillStyle = '#cbd5e1';
     ctx.font = '600 16px "JetBrains Mono", monospace';
     const subtitleText = isLoading
       ? 'INICIALIZANDO MÓDULO DE SIMULACIÓN Y TELEMETRÍA EN LA BAHÍA'
-      : 'NINGÚN CUARTO SELECCIONADO · ELIGE UN MODELO EN EL ESCRITORIO [F] PARA CARGAR SU SALA';
+      : 'SIGUE LAS FLECHAS HACIA LA MESA Y ELIGE UN MODELO PARA CARGAR SU SALA';
     ctx.fillText(subtitleText, centerX, ringY + outerR + 70);
 
     // Recessed progress bar frame (animated 24 segments are rendered on GPU)
