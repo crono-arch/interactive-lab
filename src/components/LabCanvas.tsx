@@ -49,6 +49,14 @@ import {
   createUnderConstructionSign,
   UnderConstructionSignAssembly,
 } from '../utils/underConstructionSign';
+import {
+  FPS_SCAN_SAMPLE_MS,
+  FPS_SCAN_WARMUP_MS,
+  FPS_SCAN_ZONES,
+  FpsScanProgress,
+  FpsScanZoneResult,
+  summarizeFpsSamples,
+} from '../utils/fpsScanner';
 import { applyWhiteBoardTexturesAndUVs } from '../utils/whiteBoardTextures';
 import {
   createCyberpunkCableMaterial,
@@ -254,6 +262,8 @@ export interface RailController {
   triggerMobilePrimaryUp: () => void;
   triggerMobileSecondary: () => void;
   triggerMobileContextAction: () => void;
+  startFpsScan: () => void;
+  cancelFpsScan: () => void;
 }
 
 export interface RailItem {
@@ -303,6 +313,8 @@ interface LabCanvasProps {
   onUnitCalibrated?: (unitId: CertifiableUnitId) => void;
   onStartupLoadStateChange?: (state: StartupLoadState) => void;
   mobileControlsEnabled?: boolean;
+  onFpsScanProgress?: (progress: FpsScanProgress) => void;
+  onFpsScanComplete?: (results: FpsScanZoneResult[]) => void;
 }
 
 export const LabCanvas: React.FC<LabCanvasProps> = ({
@@ -338,12 +350,18 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   onUnitCalibrated,
   onStartupLoadStateChange,
   mobileControlsEnabled = false,
+  onFpsScanProgress,
+  onFpsScanComplete,
 }) => {
   const mountRef = useRef<HTMLDivElement>(null);
   const [, setLoading] = useState<boolean>(true);
   const loadingRef = useRef<boolean>(true);
   const onStartupLoadStateChangeRef = useRef(onStartupLoadStateChange);
   onStartupLoadStateChangeRef.current = onStartupLoadStateChange;
+  const onFpsScanProgressRef = useRef(onFpsScanProgress);
+  onFpsScanProgressRef.current = onFpsScanProgress;
+  const onFpsScanCompleteRef = useRef(onFpsScanComplete);
+  onFpsScanCompleteRef.current = onFpsScanComplete;
   const mobileControlsEnabledRef = useRef<boolean>(mobileControlsEnabled);
   mobileControlsEnabledRef.current = mobileControlsEnabled;
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -405,6 +423,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
   const controlsRef = useRef<OrbitControls | null>(null);
   const loadedModelGroupRef = useRef<THREE.Group | null>(null);
+  const raceTrackCulledLabChildrenRef = useRef<Set<THREE.Object3D>>(new Set());
   const originalMeshTransformsRef = useRef<Map<THREE.Mesh, { pos: THREE.Vector3; origMat: THREE.Material | THREE.Material[] }>>(new Map());
   const doorPanelsRef = useRef<Map<string, { mesh: THREE.Object3D; closedPos: THREE.Vector3; openOffset: THREE.Vector3 }>>(new Map());
   const floorMeshesRef = useRef<THREE.Mesh[]>([]);
@@ -450,24 +469,22 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const doorAnimationStyleRef = useRef<DoorAnimationStyle>(doorAnimationStyle);
   doorAnimationStyleRef.current = doorAnimationStyle;
 
-  // Lighting references
+  // Lighting references (lean shader budget: 1 Hemi + 2 Dir + 3 Spot + 2 Room Point)
   const dirLightRef = useRef<THREE.DirectionalLight | null>(null);
   const hemiLightRef = useRef<THREE.HemisphereLight | null>(null);
-  const alarmLightRef = useRef<THREE.PointLight | null>(null);
-  const tubeLightRef = useRef<THREE.PointLight | null>(null);
   const roomPrimaryLightRef = useRef<THREE.PointLight | null>(null);
   const roomSecondaryLightRef = useRef<THREE.PointLight | null>(null);
   const isSoftwareGlRef = useRef<boolean>(false);
   const playerFlashlightRef = useRef<THREE.SpotLight | null>(null);
   const overheadSpotsRef = useRef<THREE.SpotLight[]>([]);
+  const shadowDirtyRef = useRef<boolean>(true);
+  const shadowTargetModeRef = useRef<'lab' | 'room' | null>(null);
   const animatedPropEffectsRef = useRef<{
     timeUniforms: Array<{ value: number }>;
-    intactLampLight: THREE.PointLight | null;
     fanBlades: Array<{ obj: THREE.Object3D; speed: number; phase: number; sputter: boolean }>;
     disposables: Array<THREE.Material | THREE.Texture | THREE.BufferGeometry>;
   }>({
     timeUniforms: [],
-    intactLampLight: null,
     fanBlades: [],
     disposables: [],
   });
@@ -477,8 +494,44 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const targetLookAtRef = useRef<THREE.Vector3 | null>(null);
   const doorAnimStateRef = useRef<number>(0);
 
-  // Particles
+  // GPU Bio-Dust Particles (zero CPU buffer uploads per frame)
   const particlesRef = useRef<THREE.Points | null>(null);
+  const particleTimeUniformRef = useRef<{ value: number }>({ value: 0 });
+
+  // Automatic 7-zone FPS Scanner state
+  const fpsScanPilotOverrideRef = useRef<boolean>(false);
+  const fpsScanRef = useRef<{
+    active: boolean;
+    zoneIndex: number;
+    phase: 'loading' | 'warmup' | 'sampling';
+    phaseStartMs: number;
+    lastFrameMs: number;
+    frameDeltasMs: number[];
+    trianglesSum: number;
+    drawCallsSum: number;
+    results: FpsScanZoneResult[];
+    savedState: {
+      controlMode: ControlMode;
+      activeRoomId: string | null;
+      camPos: THREE.Vector3;
+      camQuat: THREE.Quaternion;
+      controlsTarget: THREE.Vector3;
+      playerPos: THREE.Vector3;
+      playerYaw: number;
+      playerPitch: number;
+    } | null;
+  }>({
+    active: false,
+    zoneIndex: 0,
+    phase: 'warmup',
+    phaseStartMs: 0,
+    lastFrameMs: 0,
+    frameDeltasMs: [],
+    trianglesSum: 0,
+    drawCallsSum: 0,
+    results: [],
+    savedState: null,
+  });
 
   // =========================================================================
   // RAIL CAROUSEL DEFINITION & REFS (start chain -> end chain)
@@ -497,11 +550,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     new THREE.CatmullRomCurve3(RAIL_CURVE_POINTS, false, 'catmullrom', 0.5)
   );
 
-  const RAIL_STEP_DURATION = 1.2; // Fast, responsive transitions (~1.2 seconds per step)
-  const RAIL_STEP_DELTA = 1 / 6;  // advances 1 station (1/6th loop across 6 rail items)
-  const RAIL_SPEED = RAIL_STEP_DELTA / RAIL_STEP_DURATION;
+  const RAIL_STEP_DURATION = 0.85; // Snappy, smooth ~0.85s glide per station
+  const DEFAULT_RAIL_STEP_DELTA = 1 / 5; // 5 evenly spaced carriers along the rail loop
 
   const railObjectsRef = useRef<RailItem[]>([]);
+  const deskFocusURef = useRef<number>(0.5);
+  const deskFocusPointRef = useRef<THREE.Vector3>(new THREE.Vector3(33.902, 0, -0.656));
   const leftButtonRef = useRef<ButtonItem | null>(null);
   const rightButtonRef = useRef<ButtonItem | null>(null);
   const railTargetProgressRef = useRef<number>(0);
@@ -816,15 +870,22 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     });
   }, [onRailStateChange]);
 
+  const getRailStepDelta = useCallback(() => {
+    const count = railObjectsRef.current.length;
+    return count > 0 ? 1 / count : DEFAULT_RAIL_STEP_DELTA;
+  }, []);
+
   const triggerStep = useCallback((dir: 'left' | 'right') => {
     const dirSign = dir === 'right' ? 1 : -1;
-    railTargetProgressRef.current += dirSign * RAIL_STEP_DELTA;
+    const step = getRailStepDelta();
+    const currentStationIdx = Math.round(railTargetProgressRef.current / step);
+    railTargetProgressRef.current = (currentStationIdx + dirSign) * step;
     totalClicksRef.current += 1;
     sound.playButtonPress(true);
     setTimeout(() => sound.playButtonPress(false), 120);
     sound.playRailHum(dir);
     notifyRailState();
-  }, [notifyRailState]);
+  }, [getRailStepDelta, notifyRailState]);
 
   const startHold = useCallback((dir: 'left' | 'right') => {
     if (holdingButtonRef.current === dir) return;
@@ -832,35 +893,42 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     holdDurationRef.current = 0;
     lastCompletedHoldClicksRef.current = 0;
     const dirSign = dir === 'right' ? 1 : -1;
-    railTargetProgressRef.current += dirSign * RAIL_STEP_DELTA;
+    const step = getRailStepDelta();
+    const currentStationIdx = Math.round(railTargetProgressRef.current / step);
+    railTargetProgressRef.current = (currentStationIdx + dirSign) * step;
     totalClicksRef.current += 1;
     sound.playButtonPress(true);
     sound.playRailHum(dir);
     notifyRailState();
-  }, [notifyRailState]);
+  }, [getRailStepDelta, notifyRailState]);
 
   const stopHold = useCallback(() => {
     if (!holdingButtonRef.current) return;
     sound.playButtonPress(false);
     holdingButtonRef.current = null;
+    // Snap cleanly to the nearest station so a model always stops dead-center in front of the desk
+    const step = getRailStepDelta();
+    railTargetProgressRef.current = Math.round(railTargetProgressRef.current / step) * step;
     notifyRailState();
-  }, [notifyRailState]);
+  }, [getRailStepDelta, notifyRailState]);
 
   const getModelInFrontOfDesk = useCallback((): { id: string | null; label: string } => {
     const items = railObjectsRef.current;
     if (items.length === 0) return { id: null, label: 'Ninguno' };
 
-    const deskZ = deskCenterZRef.current;
+    const focusPt = deskFocusPointRef.current;
     let closestItem: RailItem | null = null;
     let bestDist = Infinity;
     for (const item of items) {
-      const dist = Math.abs(item.mesh.position.z - deskZ);
+      const dx = item.mesh.position.x - focusPt.x;
+      const dz = item.mesh.position.z - focusPt.z;
+      const dist = Math.hypot(dx, dz);
       if (dist < bestDist) {
         bestDist = dist;
         closestItem = item;
       }
     }
-    if (!closestItem || bestDist > 4.0) {
+    if (!closestItem || bestDist > 4.2) {
       return { id: null, label: 'Ninguno frente a la mesa' };
     }
 
@@ -888,6 +956,49 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
     return { id: lower, label: closestItem.name };
   }, []);
+
+  const detectRailCarrierHit = useCallback(
+    (hitObj: THREE.Object3D): 'pulli-1' | 'pulli-2' | 'pulli-3' | 'lab-tube.3' | 'lab-tube.1' | null => {
+      if (controlModeRef.current !== 'lab') return null;
+      let cur: THREE.Object3D | null = hitObj;
+      // Ignore anything inside active testing rooms or the playable room bot
+      let walk: THREE.Object3D | null = hitObj;
+      while (walk && walk !== loadedModelGroupRef.current) {
+        if (walk === roomBotGroupRef.current) return null;
+        for (const roomObj of roomRegistryRef.current.values()) {
+          if (walk === roomObj) return null;
+        }
+        walk = walk.parent;
+      }
+
+      while (cur && cur !== loadedModelGroupRef.current) {
+        if (cur === wateringBotGroupRef.current) {
+          return wateringBotTargetPulliRef.current;
+        }
+        if (cur === ballBotGroupRef.current) return 'pulli-2';
+        if (cur === trashManGroupRef.current) return 'pulli-3';
+        if (cur === minotaurGroupRef.current) return 'lab-tube.3';
+
+        const n = (cur.name || '').toLowerCase();
+        if (/pulli[-_.]?1/.test(n)) return 'pulli-1';
+        if (/pulli[-_.]?2/.test(n) || n === 'ball' || n.includes('ball_bot') || n.includes('ball bot')) {
+          return 'pulli-2';
+        }
+        if (/pulli[-_.]?3/.test(n) || (n.includes('trash') && !n.includes('chute'))) {
+          return 'pulli-3';
+        }
+        if (/lab[-_]?tube[._]?0*3/.test(n) || n.includes('minotaur')) return 'lab-tube.3';
+        if (/lab[-_]?tube[._]?0*1/.test(n)) return 'lab-tube.1';
+        cur = cur.parent;
+      }
+      return null;
+    },
+    []
+  );
+
+  const focusRailCarrierRef = useRef<
+    (carrier: 'pulli-1' | 'pulli-2' | 'pulli-3' | 'lab-tube.3' | 'lab-tube.1') => void
+  >(() => {});
 
   const notifyPilotState = useCallback(() => {
     const selectedId = selectedTargetIdRef.current;
@@ -1506,14 +1617,55 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
   const syncRoomAndDroneVisibility = useCallback(() => {
     const activeRoom = activeRoomIdRef.current;
+    const isPilotIsolated =
+      controlModeRef.current === 'bot' || fpsScanPilotOverrideRef.current;
+    const isOnRaceTrack =
+      isPilotIsolated &&
+      activeRoom === 'racing-room' &&
+      Boolean(racingRoomCtrlRef.current?.isOnTrack());
+
+    // Restore any main-lab children that were culled during deep rollercoaster race track runs.
+    // Note: dynamic rooms (including racing-room) and room bots are mounted as children of
+    // loadedModelGroupRef, so loadedModelGroupRef itself must stay visible at all times.
+    if (loadedModelGroupRef.current) {
+      loadedModelGroupRef.current.visible = true;
+    }
+    if (!isOnRaceTrack && raceTrackCulledLabChildrenRef.current.size > 0) {
+      raceTrackCulledLabChildrenRef.current.forEach((child) => {
+        child.visible = true;
+      });
+      raceTrackCulledLabChildrenRef.current.clear();
+    }
+
     roomRegistryRef.current.forEach((roomObj, roomKey) => {
       roomObj.visible = activeRoom === roomKey;
     });
 
+    // Selective lab-only prop & FX culling while piloting inside any testing room
+    if (cautionScreenRef.current) {
+      cautionScreenRef.current.group.visible = !isPilotIsolated;
+    }
+    if (particlesRef.current) {
+      particlesRef.current.visible = !isPilotIsolated;
+    }
+    if (pedestalBeaconRigRef.current) {
+      pedestalBeaconRigRef.current.group.visible = !isPilotIsolated;
+    }
+    if (dataSlateBeaconRef.current) {
+      dataSlateBeaconRef.current.visible = !isPilotIsolated;
+    }
+    if (floorConduitRigRef.current) {
+      floorConduitRigRef.current.group.visible = !isPilotIsolated;
+    }
+    if (deskGuideArrowsRigRef.current) {
+      deskGuideArrowsRigRef.current.group.visible = !isPilotIsolated;
+    }
+
     if (wateringBotGroupRef.current) {
       // Pulli/rail display bot is visible only while attached/returning along the rail
       const shouldShowRailBot =
-        wateringBotActiveRef.current || wateringBotReturningHomeRef.current;
+        !isPilotIsolated &&
+        (wateringBotActiveRef.current || wateringBotReturningHomeRef.current);
       wateringBotGroupRef.current.visible = shouldShowRailBot;
     }
 
@@ -1525,13 +1677,34 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       );
     }
 
-    const shouldShowUnderConstruction = Boolean(selectedTargetIdRef.current && !activeRoom);
+    const shouldShowUnderConstruction = Boolean(
+      !isPilotIsolated && selectedTargetIdRef.current && !activeRoom
+    );
     if (underConstructionSignRef.current) {
       underConstructionSignRef.current.group.visible = shouldShowUnderConstruction;
       if (shouldShowUnderConstruction) {
         underConstructionSignRef.current.setModelLabel(selectedTargetLabelRef.current);
       }
     }
+
+    // Full main-lab geometry culling during deep rollercoaster race track runs (track is 17m below lab),
+    // keeping racing-room and the active ball-bot visible.
+    if (isOnRaceTrack && loadedModelGroupRef.current) {
+      const keepVisible = new Set<THREE.Object3D>();
+      roomRegistryRef.current.forEach((roomObj) => keepVisible.add(roomObj));
+      if (roomBotGroupRef.current) keepVisible.add(roomBotGroupRef.current);
+      if (roomBotWaterJetRef.current?.group) keepVisible.add(roomBotWaterJetRef.current.group);
+
+      for (const child of loadedModelGroupRef.current.children) {
+        if (keepVisible.has(child)) continue;
+        if (child.visible) {
+          child.visible = false;
+          raceTrackCulledLabChildrenRef.current.add(child);
+        }
+      }
+    }
+
+    shadowDirtyRef.current = true;
 
     // Re-aim the 2 permanent scene-level room PointLights without adding/removing lights
     // (keeps NUM_POINT_LIGHTS strictly constant -> zero WebGL shader recompilations on room switch)
@@ -1794,7 +1967,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
   const exitBotControlMode = useCallback(() => {
     if (controlModeRef.current !== 'bot') return;
-    if (document.pointerLockElement === rendererRef.current?.domElement) {
+    if (
+      viewModeRef.current !== 'walk' &&
+      document.pointerLockElement === rendererRef.current?.domElement
+    ) {
       document.exitPointerLock?.();
     }
     waterSprayActiveRef.current = false;
@@ -1847,12 +2023,13 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     }
 
     sound.playDoorServo(false);
+    syncRoomAndDroneVisibility();
     notifyPilotState();
     onObjectSelectedRef.current?.(
       'Regreso al Laboratorio',
       `Volviste al laboratorio. ${unitTitle} quedó estacionado en ${roomTitle} en su última posición.`
     );
-  }, [notifyPilotState]);
+  }, [notifyPilotState, syncRoomAndDroneVisibility]);
 
   const enterBotControlMode = useCallback(() => {
     const selectedId = selectedTargetIdRef.current;
@@ -1886,6 +2063,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     waterSprayActiveRef.current = false;
     controlModeRef.current = 'bot';
     roomBotGroupRef.current.visible = true;
+    syncRoomAndDroneVisibility();
     sound.playDoorServo(true);
     sound.playEnergySurge();
     notifyPilotState();
@@ -1912,7 +2090,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         'Pilotando Watering Bot en water-bot-range. WASD mover · Mouse apuntar · Clic/G regar · Space/Shift altura.'
       );
     }
-  }, [notifyPilotState]);
+  }, [notifyPilotState, syncRoomAndDroneVisibility]);
 
   const clearTargetSelection = useCallback(() => {
     if (controlModeRef.current === 'bot') {
@@ -4382,6 +4560,73 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const stopCalibrationHoldRef = useRef(stopCalibrationHold);
   stopCalibrationHoldRef.current = stopCalibrationHold;
 
+  const focusRailCarrier = useCallback(
+    (carrier: 'pulli-1' | 'pulli-2' | 'pulli-3' | 'lab-tube.3' | 'lab-tube.1') => {
+      if (controlModeRef.current !== 'lab') return;
+
+      // Ensure the corresponding robot is docked onto its carrier if not active yet
+      if (carrier === 'pulli-1' && !wateringBotActiveRef.current) {
+        callWateringBot('pulli-1');
+      } else if (carrier === 'pulli-2' && !ballBotActiveRef.current) {
+        callBallBot();
+      } else if (carrier === 'pulli-3' && !trashManActiveRef.current) {
+        callTrashMan();
+      } else if (carrier === 'lab-tube.3' && !minotaurActiveRef.current) {
+        callMinotaur();
+      }
+
+      const matcher = (name: string): boolean => {
+        const ln = name.toLowerCase();
+        if (carrier === 'pulli-1') return /pulli[-_.]?1/.test(ln);
+        if (carrier === 'pulli-2') return /pulli[-_.]?2/.test(ln);
+        if (carrier === 'pulli-3') return /pulli[-_.]?3/.test(ln);
+        if (carrier === 'lab-tube.3') return /lab[-_]?tube[._]?0*3/.test(ln);
+        return /lab[-_]?tube[._]?0*1/.test(ln);
+      };
+
+      const item = railObjectsRef.current.find((it) => matcher(it.name));
+      if (!item) return;
+
+      const wrap01 = (v: number) => ((v % 1.0) + 1.0) % 1.0;
+      const currentTargetU = wrap01(item.initialU + railTargetProgressRef.current);
+      let deltaU = deskFocusURef.current - currentTargetU;
+      deltaU = ((((deltaU + 0.5) % 1.0) + 1.0) % 1.0) - 0.5;
+
+      const isAlreadyAtDesk =
+        Math.abs(deltaU) < 0.025 &&
+        Math.abs(railTargetProgressRef.current - railCurrentProgressRef.current) < 0.03;
+
+      if (isAlreadyAtDesk) {
+        startCalibrationHoldRef.current('pointer');
+        return;
+      }
+
+      holdingButtonRef.current = null;
+      const step = getRailStepDelta();
+      const rawTarget = railTargetProgressRef.current + deltaU;
+      railTargetProgressRef.current = Math.round(rawTarget / step) * step;
+      totalClicksRef.current += 1;
+      sound.playButtonPress(true);
+      setTimeout(() => sound.playButtonPress(false), 120);
+      sound.playRailHum(deltaU >= 0 ? 'right' : 'left');
+      notifyRailState();
+
+      const labelMap: Record<typeof carrier, string> = {
+        'pulli-1': 'Watering Bot',
+        'pulli-2': 'Ball Bot',
+        'pulli-3': 'Trash-Man',
+        'lab-tube.3': 'Minotaur',
+        'lab-tube.1': 'Tubo de Contención 1',
+      };
+      onObjectSelectedRef.current?.(
+        `Riel: Centrando ${labelMap[carrier]}`,
+        'Moviendo el modelo frente a la mesa de selección. Haz clic de nuevo sobre el modelo o pulsa el botón central para cargarlo en el cuarto.'
+      );
+    },
+    [callBallBot, callMinotaur, callTrashMan, callWateringBot, getRailStepDelta, notifyRailState]
+  );
+  focusRailCarrierRef.current = focusRailCarrier;
+
   const setMobileMove = useCallback((x: number, y: number, sprint = false) => {
     mobileInputRef.current.moveX = Math.max(-1, Math.min(1, x));
     mobileInputRef.current.moveY = Math.max(-1, Math.min(1, y));
@@ -4546,25 +4791,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         if (isCautionScreen) {
           return;
         }
-        if (/pulli[-_.]?1/.test(hitName)) {
-          callWateringBot('pulli-1');
-          return;
-        }
-        if (
-          /pulli[-_.]?2/.test(hitName) ||
-          hitName === 'ball' ||
-          hitName.includes('ball_bot') ||
-          hitName.includes('ball bot')
-        ) {
-          callBallBot();
-          return;
-        }
-        if (/pulli[-_.]?3/.test(hitName) || hitName.includes('trash')) {
-          callTrashMan();
-          return;
-        }
-        if (/lab[-_]?tube[._]?0*3/.test(hitName) || hitName.includes('minotaur')) {
-          callMinotaur();
+        const railCarrier = detectRailCarrierHit(hitObj);
+        if (railCarrier) {
+          focusRailCarrierRef.current(railCarrier);
           return;
         }
       }
@@ -4576,10 +4805,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     launchWaterBalloon,
     enterBotControlMode,
     startHold,
-    callWateringBot,
-    callBallBot,
-    callTrashMan,
-    callMinotaur,
+    detectRailCarrierHit,
   ]);
 
   const triggerMobilePrimaryUp = useCallback(() => {
@@ -4654,6 +4880,144 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     setBotAttackMode,
   ]);
 
+  const restoreAfterFpsScan = useCallback(() => {
+    const scan = fpsScanRef.current;
+    scan.active = false;
+    fpsScanPilotOverrideRef.current = false;
+
+    const saved = scan.savedState;
+    if (saved) {
+      controlModeRef.current = saved.controlMode;
+      activeRoomIdRef.current = saved.activeRoomId;
+      playerPosRef.current.copy(saved.playerPos);
+      playerYawRef.current = saved.playerYaw;
+      playerPitchRef.current = saved.playerPitch;
+      if (cameraRef.current) {
+        cameraRef.current.position.copy(saved.camPos);
+        cameraRef.current.quaternion.copy(saved.camQuat);
+      }
+      if (controlsRef.current) {
+        controlsRef.current.target.copy(saved.controlsTarget);
+        controlsRef.current.update();
+      }
+      scan.savedState = null;
+    }
+
+    syncRoomAndDroneVisibility();
+    notifyPilotState();
+  }, [notifyPilotState, syncRoomAndDroneVisibility]);
+
+  const enterFpsScanZone = useCallback(
+    (index: number) => {
+      const scan = fpsScanRef.current;
+      const zone = FPS_SCAN_ZONES[index];
+      if (!zone) return;
+
+      scan.zoneIndex = index;
+      scan.frameDeltasMs = [];
+      scan.trianglesSum = 0;
+      scan.drawCallsSum = 0;
+      scan.lastFrameMs = 0;
+
+      fpsScanPilotOverrideRef.current = zone.simulatePilotMode;
+      activeRoomIdRef.current = zone.roomId;
+
+      const needsTrashLoad =
+        zone.roomId === 'trash-collection' && !roomRegistryRef.current.has('trash-collection');
+      const needsRacingLoad =
+        zone.roomId === 'racing-room' && !roomRegistryRef.current.has('racing-room');
+
+      if (needsTrashLoad || needsRacingLoad) {
+        scan.phase = 'loading';
+        scan.phaseStartMs = performance.now();
+        syncRoomAndDroneVisibility();
+        onFpsScanProgressRef.current?.({
+          active: true,
+          currentIndex: index,
+          totalZones: FPS_SCAN_ZONES.length,
+          currentZoneLabel: zone.label,
+          loadingRoom: true,
+        });
+
+        const onReady = () => {
+          if (!fpsScanRef.current.active || fpsScanRef.current.zoneIndex !== index) return;
+          activeRoomIdRef.current = zone.roomId;
+          fpsScanPilotOverrideRef.current = zone.simulatePilotMode;
+          syncRoomAndDroneVisibility();
+          fpsScanRef.current.phase = 'warmup';
+          fpsScanRef.current.phaseStartMs = performance.now();
+          fpsScanRef.current.lastFrameMs = 0;
+          onFpsScanProgressRef.current?.({
+            active: true,
+            currentIndex: index,
+            totalZones: FPS_SCAN_ZONES.length,
+            currentZoneLabel: zone.label,
+            loadingRoom: false,
+          });
+        };
+
+        if (needsTrashLoad) {
+          ensureTrashCollectionRoomLoaded(onReady, true);
+        } else {
+          ensureRacingRoomLoaded(onReady, true);
+        }
+        return;
+      }
+
+      syncRoomAndDroneVisibility();
+      scan.phase = 'warmup';
+      scan.phaseStartMs = performance.now();
+      onFpsScanProgressRef.current?.({
+        active: true,
+        currentIndex: index,
+        totalZones: FPS_SCAN_ZONES.length,
+        currentZoneLabel: zone.label,
+        loadingRoom: false,
+      });
+    },
+    [ensureRacingRoomLoaded, ensureTrashCollectionRoomLoaded, syncRoomAndDroneVisibility]
+  );
+
+  const startFpsScan = useCallback(() => {
+    if (fpsScanRef.current.active || loadingRef.current) return;
+    if (document.pointerLockElement && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+
+    const cam = cameraRef.current;
+    const ctrl = controlsRef.current;
+    fpsScanRef.current.savedState = {
+      controlMode: controlModeRef.current,
+      activeRoomId: activeRoomIdRef.current,
+      camPos: cam ? cam.position.clone() : new THREE.Vector3(),
+      camQuat: cam ? cam.quaternion.clone() : new THREE.Quaternion(),
+      controlsTarget: ctrl ? ctrl.target.clone() : new THREE.Vector3(),
+      playerPos: playerPosRef.current.clone(),
+      playerYaw: playerYawRef.current,
+      playerPitch: playerPitchRef.current,
+    };
+    fpsScanRef.current.active = true;
+    fpsScanRef.current.results = [];
+    enterFpsScanZone(0);
+  }, [enterFpsScanZone]);
+
+  const cancelFpsScan = useCallback(() => {
+    if (!fpsScanRef.current.active) return;
+    restoreAfterFpsScan();
+    onFpsScanProgressRef.current?.({
+      active: false,
+      currentIndex: 0,
+      totalZones: FPS_SCAN_ZONES.length,
+      currentZoneLabel: '',
+      loadingRoom: false,
+    });
+  }, [restoreAfterFpsScan]);
+
+  const enterFpsScanZoneRef = useRef<(index: number) => void>(enterFpsScanZone);
+  enterFpsScanZoneRef.current = enterFpsScanZone;
+  const restoreAfterFpsScanRef = useRef<() => void>(restoreAfterFpsScan);
+  restoreAfterFpsScanRef.current = restoreAfterFpsScan;
+
   // Expose controller methods to parent ref
   useEffect(() => {
     if (railControllerRef) {
@@ -4693,6 +5057,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         triggerMobilePrimaryUp,
         triggerMobileSecondary,
         triggerMobileContextAction,
+        startFpsScan,
+        cancelFpsScan,
       };
     }
     return () => {
@@ -4735,6 +5101,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     triggerMobilePrimaryUp,
     triggerMobileSecondary,
     triggerMobileContextAction,
+    startFpsScan,
+    cancelFpsScan,
   ]);
 
   // Respawn player at player-spawn helper
@@ -4844,6 +5212,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     renderer.toneMappingExposure = 1.2;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
     rendererRef.current = renderer;
 
     container.innerHTML = '';
@@ -4874,34 +5244,35 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       if (onClearCameraPreset) onClearCameraPreset();
     });
 
-    // Lean 60 FPS Lighting Rig: 1 main 1024x1024 shadow caster + non-shadow architectural fills
-    const hemiLight = new THREE.HemisphereLight(0xdff0ff, 0x0b101b, 0.72);
+    // Balanced High-FPS Lighting Rig (8 total shader lights, down from 13):
+    // 1 Hemisphere + 2 Directional (1 shadow caster) + 2 Ceiling Spots + 1 Flashlight + 2 Room PointLights
+    const hemiLight = new THREE.HemisphereLight(0xdff0ff, 0x0b101b, 0.84);
     scene.add(hemiLight);
     hemiLightRef.current = hemiLight;
 
-    const dirKeyLight = new THREE.DirectionalLight(0xffffff, 1.9);
+    const dirKeyLight = new THREE.DirectionalLight(0xffffff, 1.95);
     dirKeyLight.position.set(24, 34, 28);
-    dirKeyLight.target.position.set(12, 0, -4);
+    dirKeyLight.target.position.set(12, 0, 4);
     dirKeyLight.castShadow = true;
-    const mainShadowRes = isSoftwareGl ? 512 : 1024;
+    const mainShadowRes = isSoftwareGl ? 512 : mobileControlsEnabledRef.current ? 768 : 1024;
     dirKeyLight.shadow.mapSize.set(mainShadowRes, mainShadowRes);
     dirKeyLight.shadow.camera.near = 4;
-    dirKeyLight.shadow.camera.far = 98;
-    dirKeyLight.shadow.camera.left = -38;
-    dirKeyLight.shadow.camera.right = 44;
-    dirKeyLight.shadow.camera.top = 48;
-    dirKeyLight.shadow.camera.bottom = -52;
+    dirKeyLight.shadow.camera.far = 92;
+    dirKeyLight.shadow.camera.left = -26;
+    dirKeyLight.shadow.camera.right = 42;
+    dirKeyLight.shadow.camera.top = 38;
+    dirKeyLight.shadow.camera.bottom = -22;
     dirKeyLight.shadow.bias = -0.0005;
     dirKeyLight.shadow.normalBias = 0.035;
     scene.add(dirKeyLight);
     scene.add(dirKeyLight.target);
     dirLightRef.current = dirKeyLight;
 
-    const fillLight = new THREE.DirectionalLight(0x06b6d4, 0.52);
+    const fillLight = new THREE.DirectionalLight(0x06b6d4, 0.58);
     fillLight.position.set(-18, 12, -18);
     scene.add(fillLight);
 
-    // Interior Ceiling SpotLights per Facility Zone (non-shadow so only 1 shadow pass runs per frame)
+    // 2 Wide-Coverage Ceiling SpotLights (non-shadow, halves spot-light fragment shader cost)
     const createInteriorSpot = (
       pos: [number, number, number],
       targetPos: [number, number, number],
@@ -4909,7 +5280,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       intensity: number,
       distance: number
     ) => {
-      const spot = new THREE.SpotLight(color, intensity, distance, Math.PI / 2.35, 0.55, 1.35);
+      const spot = new THREE.SpotLight(color, intensity, distance, Math.PI / 2.15, 0.6, 1.25);
       spot.position.set(pos[0], pos[1], pos[2]);
       spot.target.position.set(targetPos[0], targetPos[1], targetPos[2]);
       spot.castShadow = false;
@@ -4919,26 +5290,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     };
 
     overheadSpotsRef.current = [
-      // Arrival corridor & blast door
-      createInteriorSpot([1.17, 8.2, 26.0], [1.17, 0.0, 16.0], 0xbae6fd, 46, 46),
-      // Central hall (pedestal & shard storage)
-      createInteriorSpot([10.5, 8.6, -1.0], [6.0, 0.0, -2.5], 0xe0f2fe, 48, 38),
-      // Right diagnostics wing (desk, data slate & overhead rails)
-      createInteriorSpot([26.5, 8.6, 1.5], [26.5, 0.5, 2.5], 0xf0f9ff, 56, 38),
-      // Target testing bay (water-bot-range)
-      createInteriorSpot([10.0, 9.4, -28.0], [10.0, 0.0, -34.0], 0xd9f99d, 44, 46),
+      // Arrival corridor & central hall
+      createInteriorSpot([5.5, 9.2, 13.5], [6.0, 0.0, 5.0], 0xdbeafe, 58, 52),
+      // Diagnostics wing, desk, overhead rails & observation bay
+      createInteriorSpot([23.5, 9.2, -1.5], [21.0, 0.5, -2.5], 0xf0f9ff, 62, 48),
     ];
-
-    // Accent Point Lights
-    const alarmLight = new THREE.PointLight(0xff1e40, 0, 28);
-    alarmLight.position.set(1.17, 5, 12);
-    scene.add(alarmLight);
-    alarmLightRef.current = alarmLight;
-
-    const tubeLight = new THREE.PointLight(0x06b6d4, 6.5, 28, 1.5);
-    tubeLight.position.set(37, 5.5, 0);
-    scene.add(tubeLight);
-    tubeLightRef.current = tubeLight;
 
     // 2 permanent scene-level testing-room PointLights (always visible=true, intensity=0 when idle)
     // so switching rooms NEVER alters NUM_POINT_LIGHTS or triggers WebGL shader recompilations
@@ -4952,7 +5308,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     scene.add(roomSecondaryLight);
     roomSecondaryLightRef.current = roomSecondaryLight;
 
-    // Player headlamp / flashlight (non-shadow to stay within 3-caster budget)
+    // Player headlamp / flashlight (non-shadow)
     const flashlight = new THREE.SpotLight(0xffffff, 3.0, 36, Math.PI / 4.8, 0.45, 1.25);
     flashlight.castShadow = false;
     scene.add(flashlight);
@@ -4969,31 +5325,58 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -38.0;
-    ground.receiveShadow = !isSoftwareGl;
+    ground.receiveShadow = false;
     scene.add(ground);
 
     const grid = new THREE.GridHelper(100, 100, 0x0e7490, 0x1e293b);
     grid.position.y = -37.95;
     scene.add(grid);
 
-    // Lab Bio-Dust Particles
-    const particleCount = 200;
+    // 100% GPU-Animated Lab Bio-Dust Particles (zero CPU loops & zero per-frame buffer uploads)
+    const particleCount = 160;
     const pGeo = new THREE.BufferGeometry();
     const pPos = new Float32Array(particleCount * 3);
+    const pPhase = new Float32Array(particleCount);
     for (let i = 0; i < particleCount; i++) {
       pPos[i * 3] = (Math.random() - 0.5) * 40 + 10;
       pPos[i * 3 + 1] = Math.random() * 8 + 0.5;
-      pPos[i * 3 + 2] = (Math.random() - 0.5) * 80;
+      pPos[i * 3 + 2] = (Math.random() - 0.5) * 62 + 2;
+      pPhase[i] = i * 0.73 + Math.random() * Math.PI * 2;
     }
     pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-    const pMat = new THREE.PointsMaterial({
-      color: 0x38bdf8,
-      size: 0.06,
+    pGeo.setAttribute('aPhase', new THREE.BufferAttribute(pPhase, 1));
+    const pMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: particleTimeUniformRef.current,
+        uColor: { value: new THREE.Color(0x38bdf8) },
+      },
+      vertexShader: `
+        attribute float aPhase;
+        uniform float uTime;
+        void main() {
+          vec3 pos = position;
+          pos.y += sin(uTime * 0.8 + aPhase) * 0.16;
+          vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+          gl_Position = projectionMatrix * mvPosition;
+          gl_PointSize = clamp(24.0 / max(1.0, -mvPosition.z), 1.5, 4.5);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        void main() {
+          vec2 c = gl_PointCoord - vec2(0.5);
+          float d = dot(c, c);
+          if (d > 0.25) discard;
+          float alpha = smoothstep(0.25, 0.04, d) * 0.42;
+          gl_FragColor = vec4(uColor, alpha);
+        }
+      `,
       transparent: true,
-      opacity: 0.45,
+      depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
     const particles = new THREE.Points(pGeo, pMat);
+    particles.frustumCulled = false;
     scene.add(particles);
     particlesRef.current = particles;
 
@@ -5132,19 +5515,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             triggerDockCalibrateSelect();
             return;
           }
-          if (/pulli[-_.]?1/.test(lowerHit)) {
-            callWateringBot('pulli-1');
-          } else if (
-            /pulli[-_.]?2/.test(lowerHit) ||
-            lowerHit === 'ball' ||
-            lowerHit.includes('ball_bot') ||
-            lowerHit.includes('ball bot')
-          ) {
-            callBallBot();
-          } else if (/pulli[-_.]?3/.test(lowerHit) || lowerHit.includes('trash')) {
-            callTrashMan();
-          } else if (/lab[-_]?tube[._]?0*3/.test(lowerHit) || lowerHit.includes('minotaur')) {
-            callMinotaur();
+          const railCarrier = detectRailCarrierHit(hitObj);
+          if (railCarrier) {
+            focusRailCarrierRef.current(railCarrier);
+            return;
           }
           if (
             hitObj.userData?.isDoorTouchScreen ||
@@ -5370,7 +5744,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             if (onObjectSelected) {
               onObjectSelected(
                 'Panel de Control: Botón Izquierda',
-                'Desplaza los tubos (1, 3, 4) y poleas (1, 2) hacia start chain. Ciclo ~4s por paso. Mantener pulsado para avance continuo.'
+                'Avanza 1 modelo hacia la izquierda y lo centra frente a la mesa. Mantén pulsado para recorrer el riel.'
               );
             }
             return;
@@ -5381,26 +5755,17 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
             if (onObjectSelected) {
               onObjectSelected(
                 'Panel de Control: Botón Derecha',
-                'Desplaza los tubos (1, 3, 4) y poleas (1, 2) hacia end chain. Ciclo ~4s por paso. Mantener pulsado para avance continuo.'
+                'Avanza 1 modelo hacia la derecha y lo centra frente a la mesa. Mantén pulsado para recorrer el riel.'
               );
             }
             return;
           }
 
-          // Clicking pulli-1 calls watering bot; pulli-2/ball calls ball bot; pulli-3/trash calls trash-man; lab-tube.3 calls minotaur
-          if (/pulli[-_.]?1/.test(lowerHit)) {
-            callWateringBot('pulli-1');
-          } else if (
-            /pulli[-_.]?2/.test(lowerHit) ||
-            lowerHit === 'ball' ||
-            lowerHit.includes('ball_bot') ||
-            lowerHit.includes('ball bot')
-          ) {
-            callBallBot();
-          } else if (/pulli[-_.]?3/.test(lowerHit) || lowerHit.includes('trash')) {
-            callTrashMan();
-          } else if (/lab[-_]?tube[._]?0*3/.test(lowerHit) || lowerHit.includes('minotaur')) {
-            callMinotaur();
+          // Clicking any model or carrier on the rail glides it front-and-center (or selects it if already centered)
+          const railCarrier = detectRailCarrierHit(hitObj);
+          if (railCarrier) {
+            focusRailCarrierRef.current(railCarrier);
+            return;
           }
 
           if (hitObj.userData?.isCautionScreen) {
@@ -5639,6 +6004,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         } else if (e.key === 'r' || e.key === 'R') {
           if (!e.repeat) resetTargetDummies();
         } else if (e.key === 'Backspace') {
+          e.preventDefault();
           exitBotControlMode();
         }
         return;
@@ -5805,34 +6171,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     let drsLowFpsStreak = 0;
     let drsHighFpsStreak = 0;
     let lastDrsChangeMs = 0;
-
-    // Count ALL visible polygons across the entire 3D scene regardless of camera look direction (360°)
-    const countVisibleScenePolys = (root: THREE.Object3D): number => {
-      let total = 0;
-      root.traverseVisible((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          const geom = obj.geometry;
-          if (!geom) return;
-          const rawCount = geom.index
-            ? geom.index.count
-            : geom.attributes.position
-              ? geom.attributes.position.count
-              : 0;
-          if (rawCount <= 0) return;
-          const drawCount =
-            Number.isFinite(geom.drawRange.count) && geom.drawRange.count < rawCount
-              ? Math.max(0, geom.drawRange.count)
-              : rawCount;
-          const tris = drawCount / 3;
-          if (obj instanceof THREE.InstancedMesh) {
-            total += tris * obj.count;
-          } else {
-            total += tris;
-          }
-        }
-      });
-      return Math.round(total);
-    };
+    let lastShadowUpdateMs = 0;
+    const _scanLookTarget = new THREE.Vector3();
 
     function tick() {
       if (isDisposed) return;
@@ -5840,11 +6180,30 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       const delta = Math.min(timer.getDelta(), 0.1);
       hoseSprayingThisFrame = false;
       const elapsedTime = timer.getElapsed();
+      const isFpsScanActive = fpsScanRef.current.active;
+      const isPilotIsolated =
+        controlModeRef.current === 'bot' || fpsScanPilotOverrideRef.current;
 
       // ===========================
-      // CONTROL PEDESTAL: PILOT ACTIVE UNIT IN ITS ASSIGNED TESTING ROOM
+      // AUTOMATIC 7-ZONE FPS SCANNER CAMERA OVERRIDE
       // ===========================
-      if (controlModeRef.current === 'bot' && roomBotGroupRef.current) {
+      if (isFpsScanActive) {
+        controls.enabled = false;
+        const scanZone = FPS_SCAN_ZONES[fpsScanRef.current.zoneIndex];
+        if (scanZone) {
+          camera.position.set(
+            scanZone.cameraPos[0],
+            scanZone.cameraPos[1],
+            scanZone.cameraPos[2]
+          );
+          _scanLookTarget.set(scanZone.lookAt[0], scanZone.lookAt[1], scanZone.lookAt[2]);
+          camera.lookAt(_scanLookTarget);
+          if (playerFlashlightRef.current) {
+            playerFlashlightRef.current.position.copy(camera.position);
+            playerFlashlightRef.current.target.position.copy(_scanLookTarget);
+          }
+        }
+      } else if (controlModeRef.current === 'bot' && roomBotGroupRef.current) {
         controls.enabled = false;
         const keys = keysDownRef.current;
         const unitKind = roomUnitKindRef.current ?? 'watering-bot';
@@ -6675,17 +7034,14 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         controls.update();
       }
 
-      // Atmospheric particles gentle drift
-      if (particlesRef.current) {
-        const positions = particlesRef.current.geometry.attributes.position.array as Float32Array;
-        for (let i = 0; i < particleCount; i++) {
-          positions[i * 3 + 1] += Math.sin(elapsedTime * 0.8 + i) * 0.002;
-        }
-        particlesRef.current.geometry.attributes.position.needsUpdate = true;
+      // 100% GPU Bio-Dust drift (paused automatically when piloting inside isolated rooms)
+      if (!isPilotIsolated) {
+        particleTimeUniformRef.current.value = elapsedTime;
       }
 
       // Smooth Airlock Door Panel Sliding & Live Display State Sync
       const targetDoorState = doorOpenRef.current ? 1 : 0;
+      const isDoorActivelyMoving = Math.abs(doorAnimStateRef.current - targetDoorState) > 0.004;
       doorTouchScreenControllerRef.current?.updateDoorState(doorOpenRef.current);
       cautionScreenRef.current?.updateDoorState(doorOpenRef.current);
       doorAnimStateRef.current = THREE.MathUtils.damp(doorAnimStateRef.current, targetDoorState, 4.0, delta);
@@ -6723,12 +7079,11 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       // RAIL CAROUSEL & OBJECT PROGRESSION (start chain -> end chain)
       // =====================================================================
       // If a button is held down continuously:
-      // "cada 4 segundos que se mantenga pulsado, se contabiliza como 1 clic."
+      const railStepDelta = getRailStepDelta();
       if (holdingButtonRef.current) {
         holdDurationRef.current += delta;
         const dirSign = holdingButtonRef.current === 'right' ? 1 : -1;
-        // Advances at constant rate: 1 step every 4.0 seconds (0.05 deltaU / sec)
-        railTargetProgressRef.current += dirSign * (RAIL_STEP_DELTA / RAIL_STEP_DURATION) * delta;
+        railTargetProgressRef.current += dirSign * (railStepDelta / RAIL_STEP_DURATION) * delta;
 
         const completedClicks = Math.floor(holdDurationRef.current / RAIL_STEP_DURATION);
         if (completedClicks > lastCompletedHoldClicksRef.current) {
@@ -6746,7 +7101,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       const isRailMoving = Math.abs(progressDiff) > 0.0001;
 
       if (isRailMoving) {
-        const maxStepDelta = (RAIL_STEP_DELTA / RAIL_STEP_DURATION) * delta;
+        // Slightly faster glide when jumping across 2 stations via direct click
+        const speedScale = Math.abs(progressDiff) > railStepDelta * 1.15 ? 1.45 : 1.0;
+        const maxStepDelta = (railStepDelta / RAIL_STEP_DURATION) * speedScale * delta;
         if (Math.abs(progressDiff) <= maxStepDelta) {
           railCurrentProgressRef.current = railTargetProgressRef.current;
         } else {
@@ -7100,17 +7457,19 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         let alignedUnitId: string | null = null;
         const railItems = railObjectsRef.current;
         if (railItems.length > 0) {
-          const deskZ = deskCenterZRef.current;
+          const focusPt = deskFocusPointRef.current;
           let closest: RailItem | null = null;
           let bestDist = Infinity;
           for (let i = 0; i < railItems.length; i++) {
-            const d = Math.abs(railItems[i].mesh.position.z - deskZ);
+            const dx = railItems[i].mesh.position.x - focusPt.x;
+            const dz = railItems[i].mesh.position.z - focusPt.z;
+            const d = Math.hypot(dx, dz);
             if (d < bestDist) {
               bestDist = d;
               closest = railItems[i];
             }
           }
-          if (closest && bestDist <= 4.0) {
+          if (closest && bestDist <= 4.2) {
             alignmentScore = Math.max(0, Math.min(1, 1 - bestDist / 3.8));
             closest.mesh.getWorldPosition(_frontTargetWorldPos);
             // Aim scan ring at the suspended robot height for pulleys, or tube mid-height
@@ -7156,7 +7515,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           });
         }
 
-        if (floorConduitRigRef.current) {
+        if (floorConduitRigRef.current && !isPilotIsolated) {
           const routedId = selectedTargetIdRef.current;
           const mappedRoom = routedId ? MODEL_TO_ROOM_MAP[routedId] : undefined;
           const isRoutedReady = Boolean(
@@ -7177,7 +7536,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           });
         }
 
-        if (deskGuideArrowsRigRef.current) {
+        if (deskGuideArrowsRigRef.current && !isPilotIsolated) {
           deskGuideArrowsRigRef.current.update({
             highlight: !selectedTargetIdRef.current && controlModeRef.current === 'lab',
             elapsedTime,
@@ -8052,29 +8411,31 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         sound.playClick(980);
       }
 
-      // Control Pedestal 3D controller symbol & proximity indicator
-      if (pedestalBeaconRigRef.current) {
-        const beacon = pedestalBeaconRigRef.current;
-        const selectedId = selectedTargetIdRef.current;
-        const mappedRoom = selectedId ? MODEL_TO_ROOM_MAP[selectedId] : undefined;
-        const canPilot = Boolean(
-          mappedRoom &&
-          activeRoomIdRef.current === mappedRoom.roomId &&
-          roomBotSpawnedRef.current
-        );
-        const unitAccent = isCertifiableUnitId(selectedId)
-          ? CERTIFIABLE_UNIT_MAP[selectedId].accentHex
-          : 0x34d399;
-        const isMasterRank = getLabRankInfo(certificationStateRef.current).isMaster;
-        beacon.group.position.y = pedestalWorldPosRef.current.y + 1.85 + Math.sin(elapsedTime * 2.4) * 0.07;
-        beacon.updateState(canPilot, elapsedTime, delta, unitAccent, isMasterRank);
-      }
+      // Control Pedestal 3D controller symbol & proximity indicator (paused while isolated in rooms)
+      if (!isPilotIsolated) {
+        if (pedestalBeaconRigRef.current) {
+          const beacon = pedestalBeaconRigRef.current;
+          const selectedId = selectedTargetIdRef.current;
+          const mappedRoom = selectedId ? MODEL_TO_ROOM_MAP[selectedId] : undefined;
+          const canPilot = Boolean(
+            mappedRoom &&
+            activeRoomIdRef.current === mappedRoom.roomId &&
+            roomBotSpawnedRef.current
+          );
+          const unitAccent = isCertifiableUnitId(selectedId)
+            ? CERTIFIABLE_UNIT_MAP[selectedId].accentHex
+            : 0x34d399;
+          const isMasterRank = getLabRankInfo(certificationStateRef.current).isMaster;
+          beacon.group.position.y = pedestalWorldPosRef.current.y + 1.85 + Math.sin(elapsedTime * 2.4) * 0.07;
+          beacon.updateState(canPilot, elapsedTime, delta, unitAccent, isMasterRank);
+        }
 
-      if (dataSlateBeaconRef.current) {
-        const slateBeacon = dataSlateBeaconRef.current;
-        const baseY = typeof slateBeacon.userData.baseY === 'number' ? slateBeacon.userData.baseY : slateBeacon.position.y;
-        slateBeacon.position.y = baseY + Math.sin(elapsedTime * 2.8) * 0.16;
-        slateBeacon.rotation.y += delta * 1.45;
+        if (dataSlateBeaconRef.current) {
+          const slateBeacon = dataSlateBeaconRef.current;
+          const baseY = typeof slateBeacon.userData.baseY === 'number' ? slateBeacon.userData.baseY : slateBeacon.position.y;
+          slateBeacon.position.y = baseY + Math.sin(elapsedTime * 2.8) * 0.16;
+          slateBeacon.rotation.y += delta * 1.45;
+        }
       }
 
       const pdx = playerPosRef.current.x - pedestalWorldPosRef.current.x;
@@ -8085,34 +8446,19 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         notifyPilotState();
       }
 
-      // Lighting pulses & animated prop shaders (lava lamps + high-voltage cables)
-      if (alarmLightRef.current && alarmLightRef.current.intensity > 0.01) {
-        alarmLightRef.current.intensity = 1.8 + Math.sin(elapsedTime * 4.5) * 1.6;
-      }
-      if (tubeLightRef.current) {
-        tubeLightRef.current.intensity = 1.2 + Math.sin(elapsedTime * 2.0) * 0.35;
-      }
-      const propFx = animatedPropEffectsRef.current;
-      for (let i = 0; i < propFx.timeUniforms.length; i++) {
-        propFx.timeUniforms[i].value = elapsedTime;
-      }
-      if (propFx.intactLampLight) {
-        const lavaWave = 0.5 + 0.5 * Math.sin(elapsedTime * 0.9);
-        propFx.intactLampLight.intensity = 2.1 + Math.sin(elapsedTime * 1.45) * 0.55;
-        // Gently shift warm glow between electric magenta-coral and sapphire-cyan
-        propFx.intactLampLight.color.setRGB(
-          0.95 - lavaWave * 0.45,
-          0.32 + lavaWave * 0.36,
-          0.74 + lavaWave * 0.24
-        );
-      }
-
-      for (let i = 0; i < propFx.fanBlades.length; i++) {
-        const fb = propFx.fanBlades[i];
-        const rpmFactor = fb.sputter
-          ? 0.72 + 0.28 * Math.sin(elapsedTime * 1.15 + fb.phase) + 0.12 * Math.sin(elapsedTime * 4.7)
-          : 1.0;
-        fb.obj.rotation.z += fb.speed * rpmFactor * delta;
+      // Animated lab prop shaders & fan blades (paused when piloting inside isolated rooms)
+      if (!isPilotIsolated) {
+        const propFx = animatedPropEffectsRef.current;
+        for (let i = 0; i < propFx.timeUniforms.length; i++) {
+          propFx.timeUniforms[i].value = elapsedTime;
+        }
+        for (let i = 0; i < propFx.fanBlades.length; i++) {
+          const fb = propFx.fanBlades[i];
+          const rpmFactor = fb.sputter
+            ? 0.72 + 0.28 * Math.sin(elapsedTime * 1.15 + fb.phase) + 0.12 * Math.sin(elapsedTime * 4.7)
+            : 1.0;
+          fb.obj.rotation.z += fb.speed * rpmFactor * delta;
+        }
       }
 
       // Stage 1: Instant projection & adaptive FOV update on the next frame (zero VRAM reallocation during drag)
@@ -8151,11 +8497,115 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         renderer.setSize(lastCanvasWidth, lastCanvasHeight, false);
       }
 
+      // Smart Shadow Budget: fit frustum tightly to active zone & update on-demand
+      const desiredShadowMode: 'lab' | 'room' = isPilotIsolated ? 'room' : 'lab';
+      if (shadowTargetModeRef.current !== desiredShadowMode && dirLightRef.current) {
+        shadowTargetModeRef.current = desiredShadowMode;
+        const dl = dirLightRef.current;
+        if (desiredShadowMode === 'room') {
+          dl.target.position.set(10, 0, -34);
+          dl.position.set(22, 30, -14);
+          dl.shadow.camera.left = -26;
+          dl.shadow.camera.right = 26;
+          dl.shadow.camera.top = 26;
+          dl.shadow.camera.bottom = -32;
+          dl.shadow.camera.far = 82;
+        } else {
+          dl.target.position.set(12, 0, 4);
+          dl.position.set(24, 34, 28);
+          dl.shadow.camera.left = -26;
+          dl.shadow.camera.right = 42;
+          dl.shadow.camera.top = 38;
+          dl.shadow.camera.bottom = -22;
+          dl.shadow.camera.far = 92;
+        }
+        dl.shadow.camera.updateProjectionMatrix();
+        shadowDirtyRef.current = true;
+      }
+
+      const preRenderNow = performance.now();
+      const hasDynamicShadowMotion =
+        isPilotIsolated ||
+        isDoorActivelyMoving ||
+        Math.abs(railTargetProgressRef.current - railCurrentProgressRef.current) > 0.002 ||
+        wateringBotActiveRef.current ||
+        wateringBotReturningHomeRef.current;
+      if (
+        shadowDirtyRef.current ||
+        hasDynamicShadowMotion ||
+        preRenderNow - lastShadowUpdateMs >= 80
+      ) {
+        renderer.shadowMap.needsUpdate = true;
+        shadowDirtyRef.current = false;
+        lastShadowUpdateMs = preRenderNow;
+      }
+
       renderer.render(scene, camera);
 
-      // Zero-re-render live FPS (~4 Hz) & view-independent total scene polygon count (~1 Hz)
-      perfFrameCount += 1;
       const perfNow = performance.now();
+
+      // Advance Automatic 7-Zone FPS Scanner sampling state machine
+      if (fpsScanRef.current.active) {
+        const scan = fpsScanRef.current;
+        const zone = FPS_SCAN_ZONES[scan.zoneIndex];
+        if (zone) {
+          if (scan.phase === 'loading') {
+            // Timeout guard (6s) in case an optional room cannot load
+            if (perfNow - scan.phaseStartMs >= 6000) {
+              scan.phase = 'warmup';
+              scan.phaseStartMs = perfNow;
+              scan.lastFrameMs = 0;
+            }
+          } else if (scan.phase === 'warmup') {
+            if (perfNow - scan.phaseStartMs >= FPS_SCAN_WARMUP_MS) {
+              scan.phase = 'sampling';
+              scan.phaseStartMs = perfNow;
+              scan.lastFrameMs = perfNow;
+            }
+          } else if (scan.phase === 'sampling') {
+            if (scan.lastFrameMs > 0) {
+              const dtMs = perfNow - scan.lastFrameMs;
+              if (dtMs > 0 && dtMs < 1000) {
+                scan.frameDeltasMs.push(dtMs);
+                scan.trianglesSum += renderer.info.render.triangles;
+                scan.drawCallsSum += renderer.info.render.calls;
+              }
+            }
+            scan.lastFrameMs = perfNow;
+
+            if (
+              perfNow - scan.phaseStartMs >= FPS_SCAN_SAMPLE_MS &&
+              scan.frameDeltasMs.length >= 6
+            ) {
+              const summary = summarizeFpsSamples(
+                zone,
+                scan.frameDeltasMs,
+                scan.trianglesSum,
+                scan.drawCallsSum
+              );
+              scan.results.push(summary);
+              const nextIdx = scan.zoneIndex + 1;
+              if (nextIdx < FPS_SCAN_ZONES.length) {
+                enterFpsScanZoneRef.current(nextIdx);
+              } else {
+                const finalResults = [...scan.results];
+                restoreAfterFpsScanRef.current();
+                onFpsScanProgressRef.current?.({
+                  active: false,
+                  currentIndex: FPS_SCAN_ZONES.length,
+                  totalZones: FPS_SCAN_ZONES.length,
+                  currentZoneLabel: '',
+                  loadingRoom: false,
+                });
+                onFpsScanCompleteRef.current?.(finalResults);
+              }
+            }
+          }
+        }
+      }
+
+      // Zero-re-render live FPS (~4 Hz) & O(1) rendered triangles count from WebGL renderer.info
+      perfFrameCount += 1;
       const perfElapsedMs = perfNow - perfLastSampleMs;
       if (perfElapsedMs >= 250) {
         const fps = Math.round((perfFrameCount * 1000) / perfElapsedMs);
@@ -8168,9 +8618,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 ? 'font-bold tabular-nums text-amber-400'
                 : 'font-bold tabular-nums text-red-400';
         }
-        if (polyValueRef.current && polyRecalcTick % 4 === 0) {
-          const totalScenePolys = countVisibleScenePolys(scene);
-          polyValueRef.current.textContent = totalScenePolys.toLocaleString('en-US');
+        if (polyValueRef.current && polyRecalcTick % 2 === 0) {
+          polyValueRef.current.textContent = renderer.info.render.triangles.toLocaleString('en-US');
         }
         polyRecalcTick += 1;
 
@@ -8267,7 +8716,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       animatedPropEffectsRef.current.disposables.forEach((d) => d.dispose());
       animatedPropEffectsRef.current = {
         timeUniforms: [],
-        intactLampLight: null,
         fanBlades: [],
         disposables: [],
       };
@@ -8385,10 +8833,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       });
       loadedModelGroupRef.current = null;
     }
+    raceTrackCulledLabChildrenRef.current.clear();
     animatedPropEffectsRef.current.disposables.forEach((d) => d.dispose());
     animatedPropEffectsRef.current = {
       timeUniforms: [],
-      intactLampLight: null,
       fanBlades: [],
       disposables: [],
     };
@@ -8609,7 +9057,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           ...(cableTimeUniform ? [cableTimeUniform] : []),
           intactLavaLamp.timeUniform,
         ],
-        intactLampLight: null,
         fanBlades: [],
         disposables: [
           cableMat,
@@ -8979,13 +9426,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               child.userData.preservePropMaterial = true;
             }
 
-            if (isIntactLavaLampNode && !animatedPropEffectsRef.current.intactLampLight) {
-              const lampLight = new THREE.PointLight(0xe879f9, 2.8, 16, 2);
-              lampLight.position.set(0, -2.1, 0);
-              lampLight.name = 'intact-lava-lamp-light';
-              child.add(lampLight);
-              animatedPropEffectsRef.current.intactLampLight = lampLight;
-            }
+            // Lava lamp relies on its own animated emissive shader (saves a full scene-wide PointLight)
 
             const tuneLabGlassOrMaterial = (mat: THREE.Material): THREE.Material => {
               const mName = (mat.name || '').toLowerCase();
@@ -9365,23 +9806,80 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         ];
         if (dynamicPts.length >= 3) {
           railCurveRef.current = new THREE.CatmullRomCurve3(dynamicPts, false, 'catmullrom', 0.5);
-          // Recompute exact initialU along the newly built dynamic curve for each rail item
-          sortedItems.forEach((it) => {
-            const p = new THREE.Vector3();
-            it.mesh.getWorldPosition(p);
-            const flatP = new THREE.Vector3(p.x, 0, p.z);
-            let bestU = it.initialU;
-            let bestDist = Infinity;
-            for (let u = 0; u <= 1.0; u += 0.002) {
-              const d = railCurveRef.current.getPointAt(u).distanceTo(flatP);
-              if (d < bestDist) {
-                bestDist = d;
-                bestU = u;
-              }
-            }
-            it.initialU = bestU;
-          });
         }
+
+        // Compute the exact rail arc-length parameter directly in front of the desk selection console
+        let targetDeskZ = deskCenterZRef.current;
+        if (leftButtonRef.current && rightButtonRef.current) {
+          targetDeskZ = (leftButtonRef.current.restingPos.z + rightButtonRef.current.restingPos.z) * 0.5;
+        } else if (modNodes.desk) {
+          const dw = new THREE.Vector3();
+          modNodes.desk.getWorldPosition(dw);
+          targetDeskZ = dw.z;
+        }
+        deskCenterZRef.current = targetDeskZ;
+
+        let bestFocusU = 0.5;
+        let bestFocusScore = Infinity;
+        for (let u = 0; u <= 1.0; u += 0.002) {
+          const pt = railCurveRef.current.getPointAt(u);
+          // Match desk Z along the front (lower-X) arc facing the desk
+          const score = Math.abs(pt.z - targetDeskZ) + pt.x * 0.015;
+          if (score < bestFocusScore) {
+            bestFocusScore = score;
+            bestFocusU = u;
+          }
+        }
+        deskFocusURef.current = bestFocusU;
+        deskFocusPointRef.current.copy(railCurveRef.current.getPointAt(bestFocusU));
+
+        // Evenly space all rail carriers along the curve centered on the desk so:
+        // - Watering Bot (pulli-1) starts dead-center in front of the desk
+        // - Ball Bot (pulli-2), Minotaur (lab-tube.3), and Trash-Man (pulli-3) sit cleanly
+        //   adjacent in the main visible arc with ~5m breathing room and zero overlap
+        // - Empty lab-tube.1 parks cleanly on the far wing
+        // - Every Left/Right click advances exactly 1 station dead-center in front of the desk
+        const totalStations = railObjectsRef.current.length;
+        const stationStep = 1 / Math.max(1, totalStations);
+        const preferredSlotOffset = (itemName: string): number | null => {
+          const ln = itemName.toLowerCase();
+          if (/pulli[-_.]?1/.test(ln)) return 0; // Center (Watering Bot)
+          if (/lab[-_]?tube[._]?0*3/.test(ln)) return 1; // Right of center (Minotaur)
+          if (/pulli[-_.]?2/.test(ln)) return -1; // Left of center (Ball Bot)
+          if (/pulli[-_.]?3/.test(ln)) return -2; // Left wing (Trash-Man)
+          if (/lab[-_]?tube[._]?0*1/.test(ln)) return 2; // Far right wing (Empty tube)
+          return null;
+        };
+        const usedOffsets = new Set<number>();
+        const unassigned: RailItem[] = [];
+        const wrap01 = (v: number) => ((v % 1.0) + 1.0) % 1.0;
+
+        railObjectsRef.current.forEach((it) => {
+          const slot = preferredSlotOffset(it.name);
+          if (slot !== null && !usedOffsets.has(slot)) {
+            usedOffsets.add(slot);
+            it.initialU = wrap01(bestFocusU + slot * stationStep);
+          } else {
+            unassigned.push(it);
+          }
+        });
+        let fallbackSlot = 0;
+        unassigned.forEach((it) => {
+          while (usedOffsets.has(fallbackSlot)) fallbackSlot += 1;
+          usedOffsets.add(fallbackSlot);
+          it.initialU = wrap01(bestFocusU + fallbackSlot * stationStep);
+        });
+
+        // Immediately place every carrier at its neatly spaced slot on the curve
+        railObjectsRef.current.forEach((it) => {
+          const pt = railCurveRef.current.getPointAt(it.initialU);
+          it.mesh.position.set(pt.x, it.baseElevation, pt.z);
+          it.mesh.updateMatrixWorld(true);
+          const origEntry = originalMeshTransformsRef.current.get(it.mesh as THREE.Mesh);
+          if (origEntry) {
+            origEntry.pos.copy(it.mesh.position);
+          }
+        });
       }
 
       // Build continuous twist-free overhead monorail directly aligned to railCurveRef.current
@@ -10212,8 +10710,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     const scene = sceneRef.current;
     const dir = dirLightRef.current;
     const hemi = hemiLightRef.current;
-    const alarm = alarmLightRef.current;
-    const tube = tubeLightRef.current;
     if (!scene || !dir || !hemi) return;
 
     const spots = overheadSpotsRef.current;
@@ -10222,71 +10718,52 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       scene.background = new THREE.Color(0x07090e);
       scene.fog = new THREE.FogExp2(0x07090e, 0.011);
       dir.color.setHex(0xffffff);
-      dir.intensity = 1.85;
+      dir.intensity = 1.95;
       hemi.color.setHex(0xdff0ff);
       hemi.groundColor.setHex(0x07090e);
-      hemi.intensity = 0.55;
-      if (alarm) alarm.intensity = 0;
-      if (tube) {
-        tube.color.setHex(0x06b6d4);
-        tube.intensity = 6.5;
-      }
+      hemi.intensity = 0.84;
       spots.forEach((s, idx) => {
-        s.color.setHex(idx === 3 ? 0xd9f99d : idx === 0 ? 0xbae6fd : 0xf0f9ff);
-        s.intensity = idx === 2 ? 50 : idx === 1 ? 46 : idx === 3 ? 44 : 38;
+        s.color.setHex(idx === 0 ? 0xdbeafe : 0xf0f9ff);
+        s.intensity = idx === 0 ? 58 : 62;
       });
     } else if (lightingPreset === 'alert') {
       scene.background = new THREE.Color(0x180508);
       scene.fog = new THREE.FogExp2(0x180508, 0.02);
       dir.color.setHex(0xff3344);
-      dir.intensity = 1.1;
-      hemi.color.setHex(0xff2233);
+      dir.intensity = 1.25;
+      hemi.color.setHex(0xff3344);
       hemi.groundColor.setHex(0x100003);
-      hemi.intensity = 0.38;
-      if (alarm) alarm.intensity = 8.0;
-      if (tube) {
-        tube.color.setHex(0xff0033);
-        tube.intensity = 7.0;
-      }
+      hemi.intensity = 0.56;
       spots.forEach((s) => {
         s.color.setHex(0xff4455);
-        s.intensity = 34;
+        s.intensity = 46;
       });
     } else if (lightingPreset === 'sterile') {
       scene.background = new THREE.Color(0x05131a);
       scene.fog = new THREE.FogExp2(0x05131a, 0.014);
       dir.color.setHex(0x67e8f9);
-      dir.intensity = 1.95;
+      dir.intensity = 2.05;
       hemi.color.setHex(0xa5f3fc);
       hemi.groundColor.setHex(0x021d28);
-      hemi.intensity = 0.65;
-      if (alarm) alarm.intensity = 0;
-      if (tube) {
-        tube.color.setHex(0x22d3ee);
-        tube.intensity = 7.5;
-      }
+      hemi.intensity = 0.88;
       spots.forEach((s) => {
         s.color.setHex(0xa5f3fc);
-        s.intensity = 52;
+        s.intensity = 64;
       });
     } else if (lightingPreset === 'amber') {
       scene.background = new THREE.Color(0x130b05);
       scene.fog = new THREE.FogExp2(0x130b05, 0.016);
       dir.color.setHex(0xfbbf24);
-      dir.intensity = 1.65;
+      dir.intensity = 1.75;
       hemi.color.setHex(0xfde68a);
       hemi.groundColor.setHex(0x1c1004);
-      hemi.intensity = 0.5;
-      if (alarm) alarm.intensity = 0;
-      if (tube) {
-        tube.color.setHex(0xf59e0b);
-        tube.intensity = 6.5;
-      }
+      hemi.intensity = 0.72;
       spots.forEach((s) => {
         s.color.setHex(0xfde68a);
-        s.intensity = 42;
+        s.intensity = 54;
       });
     }
+    shadowDirtyRef.current = true;
   }, [lightingPreset]);
 
   // Camera presets
