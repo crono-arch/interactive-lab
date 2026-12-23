@@ -155,6 +155,29 @@ function isWalkableFloorMesh(mesh: THREE.Mesh): boolean {
 // Consistent elevated camera eye height matching the 3x-scaled laboratory architecture
 const PLAYER_EYE_HEIGHT = 5.8;
 
+/**
+ * Counts the total triangles across all visible meshes currently active in the scene,
+ * independent of camera frustum/orientation so the HUD Poly counter remains stable
+ * while rotating the camera and only changes when models or rooms are loaded/toggled.
+ */
+function countTotalVisiblePolys(rootObj: THREE.Object3D): number {
+  let total = 0;
+  rootObj.traverseVisible((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const geom = obj.geometry;
+    if (!geom) return;
+    const tris = geom.index
+      ? geom.index.count / 3
+      : geom.attributes?.position
+        ? geom.attributes.position.count / 3
+        : 0;
+    if (tris <= 0) return;
+    const instances = obj instanceof THREE.InstancedMesh ? obj.count : 1;
+    total += tris * instances;
+  });
+  return Math.round(total);
+}
+
 export type LightingPreset = 'standard' | 'alert' | 'sterile' | 'amber';
 export type MaterialFinish = 'default' | 'titanium' | 'gold' | 'stealth' | 'wireframe';
 export type ViewMode = 'walk' | 'orbit';
@@ -817,6 +840,9 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
   const ballHudSyncTimerRef = useRef<number>(0);
   const fpsValueRef = useRef<HTMLSpanElement | null>(null);
   const polyValueRef = useRef<HTMLSpanElement | null>(null);
+  const polyCountDirtyRef = useRef<boolean>(true);
+  const cachedTotalPolysRef = useRef<number>(0);
+  const lastPolyRootChildCountRef = useRef<number>(-1);
   const roomBotPosRef = useRef<THREE.Vector3>(new THREE.Vector3(9.891, 4.406, -20.756));
   const roomBotYawRef = useRef<number>(Math.PI); // Facing -Z toward targets in testing room
   const roomBotPitchRef = useRef<number>(0);
@@ -1705,6 +1731,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     }
 
     shadowDirtyRef.current = true;
+    polyCountDirtyRef.current = true;
 
     // Re-aim the 2 permanent scene-level room PointLights without adding/removing lights
     // (keeps NUM_POINT_LIGHTS strictly constant -> zero WebGL shader recompilations on room switch)
@@ -6167,7 +6194,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     timer.connect(document);
     let perfFrameCount = 0;
     let perfLastSampleMs = performance.now();
-    let polyRecalcTick = 0;
     let drsLowFpsStreak = 0;
     let drsHighFpsStreak = 0;
     let lastDrsChangeMs = 0;
@@ -8604,7 +8630,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
 
-      // Zero-re-render live FPS (~4 Hz) & O(1) rendered triangles count from WebGL renderer.info
+      // Zero-re-render live FPS (~4 Hz) & cached total visible scene polygon count
+      // (recomputed ONLY when scene visibility or loaded models change, never on camera rotation)
       perfFrameCount += 1;
       const perfElapsedMs = perfNow - perfLastSampleMs;
       if (perfElapsedMs >= 250) {
@@ -8618,10 +8645,16 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                 ? 'font-bold tabular-nums text-amber-400'
                 : 'font-bold tabular-nums text-red-400';
         }
-        if (polyValueRef.current && polyRecalcTick % 2 === 0) {
-          polyValueRef.current.textContent = renderer.info.render.triangles.toLocaleString('en-US');
+        const rootChildCount = loadedModelGroupRef.current?.children.length ?? 0;
+        if (rootChildCount !== lastPolyRootChildCountRef.current) {
+          lastPolyRootChildCountRef.current = rootChildCount;
+          polyCountDirtyRef.current = true;
         }
-        polyRecalcTick += 1;
+        if (polyValueRef.current && polyCountDirtyRef.current) {
+          cachedTotalPolysRef.current = countTotalVisiblePolys(scene);
+          polyCountDirtyRef.current = false;
+          polyValueRef.current.textContent = cachedTotalPolysRef.current.toLocaleString('en-US');
+        }
 
         // Smooth automatic Dynamic Resolution Scaling (DRS) targeting 60 FPS with hysteresis & cooldown
         // Queues DPR updates for the next frame before render() to avoid clearing the active drawing buffer
@@ -10557,6 +10590,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       }
 
       // Main lab geometry, collisions, and spawn are ready — unlock walking immediately
+      polyCountDirtyRef.current = true;
       finalizeWalkReady();
     };
 
