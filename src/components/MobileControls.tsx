@@ -99,21 +99,52 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onPrimaryUp,
   };
 
-  // Reset all continuous touch inputs ONLY when hidden, disabled, or switching control modes/units
+  // Reset all continuous touch inputs & active pointer locks whenever visibility, mode, or unit changes
   useEffect(() => {
+    primaryPointerIdRef.current = null;
+    stickPointerIdRef.current = null;
+    setPrimaryPressed(false);
+    setVerticalDir(0);
     if (!showGamepad) {
       callbacksRef.current.onMove(0, 0, false);
       callbacksRef.current.onVertical(0);
       callbacksRef.current.onPrimaryUp();
-      setPrimaryPressed(false);
-      setVerticalDir(0);
     }
     return () => {
+      primaryPointerIdRef.current = null;
+      stickPointerIdRef.current = null;
       callbacksRef.current.onMove(0, 0, false);
       callbacksRef.current.onVertical(0);
       callbacksRef.current.onPrimaryUp();
     };
   }, [showGamepad, isBot, unitId]);
+
+  // Safety net: clear stuck primary/stick pointer locks if pointerup/cancel fires on window
+  useEffect(() => {
+    const handleGlobalPointerEnd = (e: PointerEvent) => {
+      if (primaryPointerIdRef.current === e.pointerId) {
+        primaryPointerIdRef.current = null;
+        setPrimaryPressed(false);
+        callbacksRef.current.onPrimaryUp();
+      }
+      if (stickPointerIdRef.current === e.pointerId) {
+        stickPointerIdRef.current = null;
+        if (stickKnobRef.current) {
+          stickKnobRef.current.style.transform = 'translate3d(0px, 0px, 0px)';
+        }
+        if (stickRingRef.current) {
+          stickRingRef.current.style.borderColor = 'rgba(255, 255, 255, 0.16)';
+        }
+        callbacksRef.current.onMove(0, 0, false);
+      }
+    };
+    window.addEventListener('pointerup', handleGlobalPointerEnd);
+    window.addEventListener('pointercancel', handleGlobalPointerEnd);
+    return () => {
+      window.removeEventListener('pointerup', handleGlobalPointerEnd);
+      window.removeEventListener('pointercancel', handleGlobalPointerEnd);
+    };
+  }, []);
 
   if (!enabled) return null;
 
@@ -184,7 +215,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
   const handleStickPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
-    if (stickPointerIdRef.current !== null) return;
+    if (stickPointerIdRef.current !== null && stickPointerIdRef.current !== e.pointerId) return;
     const rect = stickBaseRef.current?.getBoundingClientRect();
     if (!rect) return;
     stickPointerIdRef.current = e.pointerId;
@@ -192,7 +223,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       x: rect.left + rect.width / 2,
       y: rect.top + rect.height / 2,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/unsupported pointer capture edge cases
+    }
     updateStickFromClient(e.clientX, e.clientY);
   };
 
@@ -211,19 +246,25 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   // Holdable Primary Action Button
   const handlePrimaryPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (primaryPointerIdRef.current !== null) return;
-    primaryPointerIdRef.current = e.pointerId;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setPrimaryPressed(true);
     if (!isBot && pilotState.canUsePedestal && pilotState.nearPedestal) {
+      primaryPointerIdRef.current = null;
+      setPrimaryPressed(false);
       onEnterBotControl();
       return;
     }
+    // Always accept a fresh press cleanly (never lock out if a previous pointer was lost)
+    primaryPointerIdRef.current = e.pointerId;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/unsupported pointer capture edge cases
+    }
+    setPrimaryPressed(true);
     onPrimaryDown();
   };
 
   const handlePrimaryPointerUp = (e: React.PointerEvent<HTMLButtonElement>) => {
-    if (primaryPointerIdRef.current !== e.pointerId) return;
+    if (primaryPointerIdRef.current !== null && primaryPointerIdRef.current !== e.pointerId) return;
     e.stopPropagation();
     primaryPointerIdRef.current = null;
     setPrimaryPressed(false);
@@ -233,7 +274,11 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   // Holdable Altitude Buttons (Watering Bot)
   const startVertical = (dir: number) => (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/unsupported pointer capture edge cases
+    }
     setVerticalDir(dir);
     onVertical(dir);
   };
@@ -481,6 +526,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               onPointerMove={handleStickPointerMove}
               onPointerUp={handleStickPointerUp}
               onPointerCancel={handleStickPointerUp}
+              onLostPointerCapture={handleStickPointerUp}
               aria-label="Joystick de movimiento"
               className="relative w-[116px] h-[116px] rounded-full bg-neutral-950/70 flex items-center justify-center touch-none shadow-2xl"
             >
@@ -546,6 +592,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               onPointerDown={handlePrimaryPointerDown}
               onPointerUp={handlePrimaryPointerUp}
               onPointerCancel={handlePrimaryPointerUp}
+              onLostPointerCapture={handlePrimaryPointerUp}
               className={`w-[72px] h-[72px] rounded-full border-2 flex flex-col items-center justify-center gap-1 font-mono-code text-[10px] font-bold uppercase tracking-wide touch-none transition-transform shadow-2xl ${
                 primarySpec.accent
               } ${primaryPressed ? 'scale-[0.92] brightness-110' : 'scale-100'}`}
@@ -562,6 +609,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   onPointerDown={startVertical(1)}
                   onPointerUp={stopVertical}
                   onPointerCancel={stopVertical}
+                  onLostPointerCapture={stopVertical}
                   aria-label="Subir"
                   className={`w-12 h-12 rounded-full border flex flex-col items-center justify-center font-mono-code text-[9px] font-bold touch-none transition-transform active:scale-95 shadow-lg ${
                     verticalDir > 0
@@ -577,6 +625,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   onPointerDown={startVertical(-1)}
                   onPointerUp={stopVertical}
                   onPointerCancel={stopVertical}
+                  onLostPointerCapture={stopVertical}
                   aria-label="Bajar"
                   className={`w-12 h-12 rounded-full border flex flex-col items-center justify-center font-mono-code text-[9px] font-bold touch-none transition-transform active:scale-95 shadow-lg ${
                     verticalDir < 0

@@ -89,21 +89,23 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             )}
-            <button
-              onClick={onExitBotControl}
-              title="Volver al laboratorio [Backspace]"
-              className="px-2.5 py-1.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 border border-amber-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-lg whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                Volver al Lab
-                {!mobileControlsEnabled && <span className="hidden sm:inline"> [Backspace]</span>}
-              </span>
-            </button>
+            {!mobileControlsEnabled && (
+              <button
+                onClick={onExitBotControl}
+                title="Volver al laboratorio [Backspace]"
+                className="px-2.5 py-1.5 rounded-xl bg-amber-600/90 hover:bg-amber-500 border border-amber-400/50 text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-lg whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Volver al Lab
+                  <span className="hidden sm:inline"> [Backspace]</span>
+                </span>
+              </button>
+            )}
           </>
         ) : (
           <>
-            {pilotState?.canUsePedestal && onEnterBotControl && (
+            {!mobileControlsEnabled && pilotState?.canUsePedestal && onEnterBotControl && (
               <button
                 onClick={onEnterBotControl}
                 title="Pilotar modelo desde el Control Pedestal [E]"
@@ -113,17 +115,19 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 <span className="hidden sm:inline">Pedestal [E]</span>
               </button>
             )}
-            <button
-              onClick={onRespawnAtSpawn}
-              title="Volver al laboratorio [P]"
-              className="px-2.5 py-1.5 rounded-xl bg-neutral-950/85 hover:bg-neutral-900 border border-cyan-400/35 text-cyan-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-lg whitespace-nowrap"
-            >
-              <Navigation className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span>
-                Volver al Lab
-                {!mobileControlsEnabled && <span className="hidden sm:inline"> [P]</span>}
-              </span>
-            </button>
+            {!mobileControlsEnabled && (
+              <button
+                onClick={onRespawnAtSpawn}
+                title="Volver al laboratorio [P]"
+                className="px-2.5 py-1.5 rounded-xl bg-neutral-950/85 hover:bg-neutral-900 border border-cyan-400/35 text-cyan-200 hover:text-white transition-colors cursor-pointer flex items-center gap-1.5 text-[11px] font-mono-code font-semibold shadow-lg whitespace-nowrap"
+              >
+                <Navigation className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>
+                  Volver al Lab
+                  <span className="hidden sm:inline"> [P]</span>
+                </span>
+              </button>
+            )}
           </>
         )}
 

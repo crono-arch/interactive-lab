@@ -4730,103 +4730,114 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       return;
     }
 
-    // Lab Walk Mode: strictly interact ONLY with the 3D object aimed at by the center crosshair (never fallback to selecting the room)
+    // Lab Walk Mode: interact with the 3D object aimed at by the center crosshair (skipping decorative overlays)
     if (cameraRef.current && loadedModelGroupRef.current) {
       const centerRay = new THREE.Raycaster();
       centerRay.setFromCamera(new THREE.Vector2(0, 0), cameraRef.current);
       const rawHits = centerRay.intersectObjects(loadedModelGroupRef.current.children, true);
-      const visibleHits = rawHits.filter((hit) => isObjectEffectivelyVisible(hit.object));
+      const visibleHits = rawHits.filter(
+        (hit) =>
+          isObjectEffectivelyVisible(hit.object) &&
+          !hit.object.userData?.ignoreRaycast &&
+          !hit.object.userData?.isHighlightHelper
+      );
       if (visibleHits.length > 0) {
-        const firstHit = visibleHits[0];
-        const hitObj = firstHit.object;
-        const hitName = (hitObj.name || hitObj.parent?.name || '').toLowerCase();
-        let cur: THREE.Object3D | null = hitObj;
-        let isLeft = false;
-        let isRight = false;
-        let isSelect = false;
-        let isPedestal = false;
-        let isDoor = false;
-        let isWhiteBoard = false;
-        let isCautionScreen = false;
-        while (cur && cur !== loadedModelGroupRef.current) {
-          const n = (cur.name || '').toLowerCase();
-          if (cur.userData?.isLeftButton || n.includes('left-button') || n.includes('left_button')) {
-            isLeft = true;
-            break;
+        const firstDist = visibleHits[0].distance;
+        // Inspect the frontmost hit, and also allow resolving an interactive control hitbox up to 0.9m
+        // behind a thin trim/bezel/frame edge so mobile center-crosshair aiming inside the lab never misfires
+        for (let i = 0; i < visibleHits.length; i++) {
+          const hit = visibleHits[i];
+          if (i > 0 && hit.distance - firstDist > 0.9) break;
+          const hitObj = hit.object;
+          let cur: THREE.Object3D | null = hitObj;
+          let isLeft = false;
+          let isRight = false;
+          let isSelect = false;
+          let isPedestal = false;
+          let isDoor = false;
+          let isWhiteBoard = false;
+          let isCautionScreen = false;
+          while (cur && cur !== loadedModelGroupRef.current) {
+            const n = (cur.name || '').toLowerCase();
+            if (cur.userData?.isLeftButton || n.includes('left-button') || n.includes('left_button')) {
+              isLeft = true;
+              break;
+            }
+            if (cur.userData?.isRightButton || n.includes('right-button') || n.includes('right_button')) {
+              isRight = true;
+              break;
+            }
+            if (cur.userData?.isSelectButton || n.includes('select-button') || n.includes('select_button')) {
+              isSelect = true;
+              break;
+            }
+            if (
+              cur.userData?.isControlPedestal ||
+              n.includes('control pedestal') ||
+              n.includes('control_pedestal') ||
+              n.includes('control-pedestal')
+            ) {
+              isPedestal = true;
+              break;
+            }
+            if (
+              cur.userData?.isDoorTouchScreen ||
+              (n.includes('door') && !n.includes('frame') && !n.includes('wall'))
+            ) {
+              isDoor = true;
+              break;
+            }
+            if (cur.userData?.isWhiteBoard || n.includes('white board')) {
+              isWhiteBoard = true;
+              break;
+            }
+            if (cur.userData?.isCautionScreen) {
+              isCautionScreen = true;
+              break;
+            }
+            cur = cur.parent;
           }
-          if (cur.userData?.isRightButton || n.includes('right-button') || n.includes('right_button')) {
-            isRight = true;
-            break;
-          }
-          if (cur.userData?.isSelectButton || n.includes('select-button') || n.includes('select_button')) {
-            isSelect = true;
-            break;
-          }
-          if (
-            cur.userData?.isControlPedestal ||
-            n.includes('control pedestal') ||
-            n.includes('control_pedestal') ||
-            n.includes('control-pedestal')
-          ) {
-            isPedestal = true;
-            break;
-          }
-          if (
-            cur.userData?.isDoorTouchScreen ||
-            (n.includes('door') && !n.includes('frame') && !n.includes('wall'))
-          ) {
-            isDoor = true;
-            break;
-          }
-          if (cur.userData?.isWhiteBoard || n.includes('white board')) {
-            isWhiteBoard = true;
-            break;
-          }
-          if (cur.userData?.isCautionScreen) {
-            isCautionScreen = true;
-            break;
-          }
-          cur = cur.parent;
-        }
 
-        if (isDoor) {
-          const nextDoor = !doorOpenRef.current;
-          doorOpenRef.current = nextDoor;
-          sound.playDoorServo(nextDoor);
-          onSetDoorOpenRef.current?.(nextDoor);
-          return;
-        }
-        if (isLeft) {
-          startHold('left');
-          return;
-        }
-        if (isRight) {
-          startHold('right');
-          return;
-        }
-        if (isSelect) {
-          startCalibrationHoldRef.current('pointer');
-          return;
-        }
-        if (isPedestal) {
-          enterBotControlMode();
-          return;
-        }
-        if (isWhiteBoard) {
-          sound.playScanTone();
-          onObjectSelectedRef.current?.(
-            'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
-            "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
-          );
-          return;
-        }
-        if (isCautionScreen) {
-          return;
-        }
-        const railCarrier = detectRailCarrierHit(hitObj);
-        if (railCarrier) {
-          focusRailCarrierRef.current(railCarrier);
-          return;
+          if (isDoor) {
+            const nextDoor = !doorOpenRef.current;
+            doorOpenRef.current = nextDoor;
+            sound.playDoorServo(nextDoor);
+            onSetDoorOpenRef.current?.(nextDoor);
+            cautionScreenRef.current?.updateDoorState(nextDoor);
+            return;
+          }
+          if (isLeft) {
+            startHold('left');
+            return;
+          }
+          if (isRight) {
+            startHold('right');
+            return;
+          }
+          if (isSelect) {
+            startCalibrationHoldRef.current('pointer');
+            return;
+          }
+          if (isPedestal) {
+            enterBotControlMode();
+            return;
+          }
+          if (isWhiteBoard) {
+            sound.playScanTone();
+            onObjectSelectedRef.current?.(
+              'Luis A. O’Neill Echevarría — Artista y Diseñador 3D',
+              "Soy Luis O'Neill, Resuelvo el colapso de rendimiento en los motores gráficos a través de los pilares Spark y System, en un laboratorio de experimentación interactivo donde el usuario es el sujeto de pruebas que valida el rendimiento absoluto de assets 3D, a través de juegos accesibles a través de cualquier móvil o navegador. Con dominio técnico en Maya, Blender, Unreal Engine y con espacio para aprender más, desarrollo desde unidades robóticas y maquinaria hasta criaturas y armas modulares."
+            );
+            return;
+          }
+          if (isCautionScreen) {
+            return;
+          }
+          const railCarrier = detectRailCarrierHit(hitObj);
+          if (railCarrier) {
+            focusRailCarrierRef.current(railCarrier);
+            return;
+          }
         }
       }
     }
@@ -5484,7 +5495,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
       if (loadedModelGroupRef.current) {
         const rawIntersects = raycaster.intersectObjects(loadedModelGroupRef.current.children, true);
-        const intersects = rawIntersects.filter((hit) => isObjectEffectivelyVisible(hit.object));
+        const intersects = rawIntersects.filter(
+          (hit) =>
+            isObjectEffectivelyVisible(hit.object) &&
+            !hit.object.userData?.ignoreRaycast &&
+            !hit.object.userData?.isHighlightHelper
+        );
         if (intersects.length > 0) {
           const hitObj = intersects[0].object;
           const hitName = hitObj.name || hitObj.parent?.name || 'Modular Lab Component';
@@ -5714,7 +5730,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       raycaster.setFromCamera(mouse, camera);
       if (loadedModelGroupRef.current) {
         const rawIntersects = raycaster.intersectObjects(loadedModelGroupRef.current.children, true);
-        const intersects = rawIntersects.filter((hit) => isObjectEffectivelyVisible(hit.object));
+        const intersects = rawIntersects.filter(
+          (hit) =>
+            isObjectEffectivelyVisible(hit.object) &&
+            !hit.object.userData?.ignoreRaycast &&
+            !hit.object.userData?.isHighlightHelper
+        );
         if (intersects.length > 0) {
           const hitObj = intersects[0].object;
           const hitName = hitObj.name || hitObj.parent?.name || 'Modular Lab Component';

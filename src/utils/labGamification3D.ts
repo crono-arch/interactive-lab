@@ -19,6 +19,17 @@ const _cyanColor = new THREE.Color(0x06b6d4);
 const _idleSlate = new THREE.Color(0x1e293b);
 const _whiteHot = new THREE.Color(0xf0f9ff);
 
+const noopRaycast = () => {};
+
+function disableRaycastRecursive(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    obj.userData.ignoreRaycast = true;
+    if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
+      obj.raycast = noopRaycast;
+    }
+  });
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
@@ -276,6 +287,8 @@ export function createDeskCalibrationRig(buttonWorldPos: THREE.Vector3): DeskCal
     }
   };
 
+  disableRaycastRecursive(group);
+
   return {
     group,
     update,
@@ -433,6 +446,8 @@ export function createFloorEnergyConduit(
       }
     }
   };
+
+  disableRaycastRecursive(group);
 
   return {
     group,
@@ -703,6 +718,8 @@ export function createCertificationTrophyRack(position: THREE.Vector3): Certific
     }
   };
 
+  disableRaycastRecursive(group);
+
   return {
     group,
     update,
@@ -764,6 +781,7 @@ export function createRailCertifiedHalos(): RailCertifiedHalosRig {
     innerRing.position.y = 0.14;
     group.add(innerRing);
 
+    disableRaycastRecursive(group);
     carrierMesh.add(group);
     entries.push({ unitId, group, outerRing, innerRing, mat, blend: 0 });
   };
@@ -1005,6 +1023,8 @@ export function createDeskGuideArrows(
     if (group.parent) group.parent.remove(group);
     disposeObject3D(group);
   };
+
+  disableRaycastRecursive(group);
 
   return {
     group,
