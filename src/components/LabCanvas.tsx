@@ -69,6 +69,7 @@ import {
   createMainLabGrimeDecor,
   type GrimeSurfaceRole,
 } from '../utils/cyberpunkGrime';
+import { createRailPortalMaterial } from '../utils/railPortalShader';
 import {
   ActiveWaterBalloon,
   ActiveWaterSplash,
@@ -511,6 +512,10 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
     fanBlades: [],
     disposables: [],
   });
+  const railPortalPulsesRef = useRef<{
+    entry: { value: number } | null;
+    exit: { value: number } | null;
+  }>({ entry: null, exit: null });
 
   // Animation transition state
   const targetCamPosRef = useRef<THREE.Vector3 | null>(null);
@@ -7168,6 +7173,47 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         }
       }
 
+      // Reactive portal ripples on the two rail wall holes (Plane = start chain, Plane.001 = end chain)
+      const portalPulses = railPortalPulsesRef.current;
+      if (!isPilotIsolated && (portalPulses.entry || portalPulses.exit) && railObjectsRef.current.length > 0) {
+        let entryProx = 0;
+        let exitProx = 0;
+        for (let i = 0; i < railObjectsRef.current.length; i++) {
+          const rawU = railObjectsRef.current[i].initialU + railOffset;
+          const u = ((rawU % 1.0) + 1.0) % 1.0;
+          // Near u = 0 -> passing through Plane (entry hole)
+          const dEntry = Math.min(u, 1.0 - u);
+          if (u < 0.16) {
+            entryProx = Math.max(entryProx, Math.max(0, 1 - u / 0.16));
+          } else if (dEntry < 0.05) {
+            entryProx = Math.max(entryProx, 1 - dEntry / 0.05);
+          }
+          // Near u = 1 -> passing through Plane.001 (exit hole)
+          if (u > 0.84) {
+            exitProx = Math.max(exitProx, Math.max(0, 1 - (1 - u) / 0.16));
+          } else if (dEntry < 0.05) {
+            exitProx = Math.max(exitProx, 1 - dEntry / 0.05);
+          }
+        }
+        const motionBoost = isRailMoving ? 1.0 : 0.35;
+        if (portalPulses.entry) {
+          portalPulses.entry.value = THREE.MathUtils.damp(
+            portalPulses.entry.value,
+            entryProx * motionBoost,
+            6,
+            delta
+          );
+        }
+        if (portalPulses.exit) {
+          portalPulses.exit.value = THREE.MathUtils.damp(
+            portalPulses.exit.value,
+            exitProx * motionBoost,
+            6,
+            delta
+          );
+        }
+      }
+
       // Update Watering Bot: either follows ONLY the single target pulli (fixed rotation facing -X toward the table) or hovers/returns at drone-spawn
       if (wateringBotGroupRef.current) {
         const DESK_FACING_YAW = -Math.PI / 2; // Model front (+Z) rotated -90° around Y -> points -X toward the desk/table
@@ -8873,6 +8919,7 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       fanBlades: [],
       disposables: [],
     };
+    railPortalPulsesRef.current = { entry: null, exit: null };
     originalMeshTransformsRef.current.clear();
     doorPanelsRef.current.clear();
     triggerBoxRef.current = null;
@@ -9084,11 +9131,19 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
       const leftDeskButtonProp = createDeskDirectionButtonMaterial('left');
       const rightDeskButtonProp = createDeskDirectionButtonMaterial('right');
       const fanProps = createFanPropMaterials();
+      const entryRailPortal = createRailPortalMaterial({ variant: 'entry', aspect: 1.6 });
+      const exitRailPortal = createRailPortalMaterial({ variant: 'exit', aspect: 1.84 });
+      railPortalPulsesRef.current = {
+        entry: entryRailPortal.pulseUniform,
+        exit: exitRailPortal.pulseUniform,
+      };
       const cableTimeUniform = cableMat.userData.timeUniform as { value: number } | undefined;
       animatedPropEffectsRef.current = {
         timeUniforms: [
           ...(cableTimeUniform ? [cableTimeUniform] : []),
           intactLavaLamp.timeUniform,
+          entryRailPortal.timeUniform,
+          exitRailPortal.timeUniform,
         ],
         fanBlades: [],
         disposables: [
@@ -9099,6 +9154,8 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
           fanProps.housingMat,
           fanProps.ductBackMat,
           fanProps.bladeMat,
+          entryRailPortal.material,
+          exitRailPortal.material,
           ...intactLavaLamp.textures,
           ...leftDeskButtonProp.textures,
           ...rightDeskButtonProp.textures,
@@ -9450,6 +9507,15 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
               lowerName === 'right_button' ||
               Boolean(child.userData.preservePropMaterial);
 
+            const isEntryRailPortalNode = isMainLevel && compactShadowName === 'plane';
+            const isExitRailPortalNode = isMainLevel && compactShadowName === 'plane001';
+
+            if (isEntryRailPortalNode || isExitRailPortalNode) {
+              child.castShadow = false;
+              child.receiveShadow = false;
+              child.userData.preservePropMaterial = true;
+            }
+
             if (
               isIntactLavaLampNode ||
               isFanBladeNode ||
@@ -9463,6 +9529,12 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
 
             const tuneLabGlassOrMaterial = (mat: THREE.Material): THREE.Material => {
               const mName = (mat.name || '').toLowerCase();
+              if (isEntryRailPortalNode) {
+                return entryRailPortal.material;
+              }
+              if (isExitRailPortalNode) {
+                return exitRailPortal.material;
+              }
               if (isDeskButtonNode) {
                 return mat;
               }
@@ -9573,8 +9645,6 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
                     compactNode === 'cube008' ||
                     compactNode === 'cube009' ||
                     compactNode === 'cube011' ||
-                    compactNode === 'plane' ||
-                    compactNode === 'plane001' ||
                     compactNode.includes('doorframe') ||
                     compactParent.includes('doorframe') ||
                     ((lowerName.includes('window') || parentLower.includes('window')) && !mName.includes('glass'))
@@ -10310,21 +10380,26 @@ export const LabCanvas: React.FC<LabCanvasProps> = ({
         root.add(trophyRack.group);
         trophyRackRigRef.current = trophyRack;
 
-        // Mount Animated Floor Energy Conduit linking desk front -> Control Pedestal base
-        const floorY = pedestalWorldPosRef.current.y > 0.05 ? pedestalWorldPosRef.current.y : 0.37;
-        const deskFloorAnchor = new THREE.Vector3(btnX - 1.35, floorY, btnZ);
+        // Mount Animated Floor Energy Conduit linking desk front -> Control Pedestal front, flush on the floor
+        const deskBox = new THREE.Box3().setFromObject(modNodes.desk);
+        const deskFrontX = !deskBox.isEmpty() ? deskBox.min.x - 0.95 : btnX - 3.15;
+        const floorY =
+          pedestalWorldPosRef.current.y > -0.05 && pedestalWorldPosRef.current.y < 0.25
+            ? Math.max(0.015, pedestalWorldPosRef.current.y)
+            : 0.015;
+        const deskFloorAnchor = new THREE.Vector3(deskFrontX, floorY, btnZ);
         const pedestalFloorAnchor = new THREE.Vector3(
-          pedestalWorldPosRef.current.x + 1.15,
+          pedestalWorldPosRef.current.x + 0.95,
           floorY,
-          pedestalWorldPosRef.current.z + 0.95
+          pedestalWorldPosRef.current.z + 1.85
         );
         const conduitRig = createFloorEnergyConduit(deskFloorAnchor, pedestalFloorAnchor, floorY);
         root.add(conduitRig.group);
         floorConduitRigRef.current = conduitRig;
 
         // Mount Animated Floor & Hovering Arrows guiding from lab entrance straight to the experiment desk
-        const entryGuideAnchor = new THREE.Vector3(2.1, floorY, 8.8);
-        const deskFrontGuideAnchor = new THREE.Vector3(btnX - 2.45, floorY, btnZ);
+        const entryGuideAnchor = new THREE.Vector3(1.17, floorY, 10.35);
+        const deskFrontGuideAnchor = new THREE.Vector3(deskFrontX, floorY, btnZ);
         const deskGuideRig = createDeskGuideArrows(
           entryGuideAnchor,
           deskFrontGuideAnchor,
