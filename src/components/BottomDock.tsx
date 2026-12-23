@@ -8,7 +8,6 @@ import {
   Wrench,
   Camera,
   ChevronDown,
-  ChevronUp,
   RotateCw,
   RotateCcw,
   DoorOpen,
@@ -175,22 +174,9 @@ export const BottomDock: React.FC<BottomDockProps> = ({
     setActiveTab(tab);
   };
 
-  // Collapsed state: keep viewport completely unobstructed with a single toggle chip
+  // Collapsed state: completely hidden from the viewport (can still be toggled with [H] if needed)
   if (collapsed) {
-    return (
-      <div className="fixed bottom-3.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center gap-2 max-w-[95vw]">
-        <button
-          onClick={() => {
-            sound.playClick(800);
-            setCollapsed(false);
-          }}
-          className="pointer-events-auto px-3.5 py-1.5 rounded-xl bg-neutral-950/70 hover:bg-neutral-900/90 text-neutral-200 hover:text-cyan-300 border border-white/10 shadow-xl text-[11px] font-mono-code font-medium flex items-center gap-2 cursor-pointer backdrop-blur-md transition-colors"
-        >
-          <ChevronUp className="w-3.5 h-3.5 text-cyan-400" />
-          <span>Panel de Control [H]</span>
-        </button>
-      </div>
-    );
+    return null;
   }
 
   return (
@@ -208,14 +194,14 @@ export const BottomDock: React.FC<BottomDockProps> = ({
           sound.playClick(800);
           setCollapsed(true);
         }}
-        className="pointer-events-auto mb-1.5 px-3 py-1 rounded-xl bg-neutral-950/80 hover:bg-neutral-900 text-neutral-300 hover:text-cyan-300 border border-white/10 shadow-lg text-[11px] font-mono-code font-medium flex items-center gap-1.5 cursor-pointer backdrop-blur-md"
+        className="pointer-events-auto mb-1.5 px-3 py-1 rounded-xl bg-neutral-950/90 hover:bg-neutral-900 text-neutral-300 hover:text-cyan-300 border border-white/10 shadow-lg text-[11px] font-mono-code font-medium flex items-center gap-1.5 cursor-pointer"
       >
         <ChevronDown className="w-3.5 h-3.5 text-cyan-400" />
         <span>Ocultar Panel [H]</span>
       </button>
 
-      {/* Main Glassmorphic Bottom Dock Container */}
-      <div className="w-full bg-neutral-950/90 border border-white/10 rounded-2xl shadow-2xl backdrop-blur-xl pointer-events-auto overflow-hidden flex flex-col">
+      {/* Main Bottom Dock Container */}
+      <div className="w-full bg-neutral-950/95 border border-white/10 rounded-2xl shadow-2xl pointer-events-auto overflow-hidden flex flex-col">
         {/* Dock Navigation Tabs */}
         <div className="flex items-center justify-between border-b border-white/10 px-3 py-2 bg-white/[0.02]">
           <div className="flex items-center gap-1 flex-wrap">
